@@ -22,7 +22,6 @@ CatMusic 的 Windows 桌面版：本地音乐馆、会呼吸的播放页、逐�
 
 ![桌面歌词](shots/desktop-lyrics-120.png)
 
-![换机迁移与关于](shots/settings-180-bottom.png)
 
 > 截图为内置演示曲库（`tools/make-demo-library.mjs` 生成 14 首 WAV 与封面/歌词），首次启动的空库引导见 `shots/onboarding.png`。
 
