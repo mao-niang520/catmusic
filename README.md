@@ -8,9 +8,9 @@
 </p>
 <p align="center"><sub>原创 WebGL 声场演示 · 合成封面与演示歌词，非真实专辑或歌词</sub></p>
 
-> 桌面版 v1.8.0 也在这个仓库里：[`desktop/`](desktop/README.md)。
+> 桌面版 v1.9.0 也在这个仓库里：[`desktop/`](desktop/README.md)。
 
-> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪开关、在线收藏/歌单、换机迁移）在 [`desktop/`](desktop/README.md)，v1.8.0 安装包未随源码提交，可在 `desktop/` 下执行 `pnpm install` 与 `pnpm run dist` 构建。
+> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪开关、在线收藏/歌单、网易云/QQ 扫码登录与「我的歌单」导入、换机迁移）在 [`desktop/`](desktop/README.md)，v1.9.0 安装包未随源码提交，可在 `desktop/` 下执行 `pnpm install` 与 `pnpm run dist` 构建。
 
 ## 1.35.10 的主要变化
 

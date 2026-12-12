@@ -49,6 +49,7 @@ export type IconName =
   | 'unlock'
   | 'globe'
   | 'download'
+  | 'user'
 
 const PATHS: Record<IconName, JSX.Element> = {
   home: <path d="M3 10.6 12 3l9 7.6V20a1 1 0 0 1-1 1h-5.2v-6.4H9.2V21H4a1 1 0 0 1-1-1z" />,
@@ -271,6 +272,12 @@ const PATHS: Record<IconName, JSX.Element> = {
     <>
       <path d="M12 3.5v11m0 0 4.2-4.2M12 14.5l-4.2-4.2" />
       <path d="M4.5 16.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2" />
+    </>
+  ),
+  user: (
+    <>
+      <circle cx="12" cy="8" r="3.6" />
+      <path d="M4.8 20.2c0-3.6 3.2-6.2 7.2-6.2s7.2 2.6 7.2 6.2" />
     </>
   )
 }

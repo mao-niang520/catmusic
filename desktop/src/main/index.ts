@@ -16,7 +16,14 @@ import fsp from 'node:fs/promises'
 import { Store } from './store'
 import { MediaServer } from './mediaServer'
 import { scanLibrary } from './scanner'
-import { searchOnline, resolveOnline } from './online'
+import { searchOnline, resolveOnline, importOnlinePlaylist } from './online'
+import {
+  accountPlaylists,
+  clearAccount,
+  getAuthState,
+  pollAuth,
+  startAuth
+} from './auth'
 import { applyMigration, exportMigration, readMigration, suggestedBackupName } from './migrate'
 import type {
   AppData,
@@ -27,6 +34,12 @@ import type {
   ScanResult,
   LyricsPayload,
   LyricsSyncPayload,
+  AccountPlaylistSummary,
+  AuthQrPoll,
+  AuthQrStart,
+  AuthSource,
+  AuthState,
+  OnlinePlaylistImport,
   OnlineResolved,
   OnlineSearchResponse,
   OnlineSource,
@@ -388,6 +401,42 @@ function registerIpc(): void {
         ? allowed.filter((source) => sources.includes(source))
         : undefined
       return await searchOnline(String(keyword ?? ''), selected)
+    }
+  )
+
+  ipcMain.handle(
+    'online:playlist',
+    async (_e, source: 'qq' | 'netease', input: string): Promise<OnlinePlaylistImport> => {
+      if (source !== 'qq' && source !== 'netease') throw new Error('只支持 QQ 音乐和网易云歌单')
+      return await importOnlinePlaylist(source, String(input ?? ''))
+    }
+  )
+
+  ipcMain.handle('auth:state', (): AuthState => getAuthState())
+
+  ipcMain.handle('auth:start', async (_e, source: AuthSource): Promise<AuthQrStart> => {
+    if (source !== 'qq' && source !== 'netease') throw new Error('只支持网易云和 QQ 音乐登录')
+    return await startAuth(source)
+  })
+
+  ipcMain.handle(
+    'auth:poll',
+    async (_e, source: AuthSource, sessionId: string): Promise<AuthQrPoll> => {
+      if (source !== 'qq' && source !== 'netease') throw new Error('只支持网易云和 QQ 音乐登录')
+      return await pollAuth(source, String(sessionId ?? ''))
+    }
+  )
+
+  ipcMain.handle('auth:logout', (_e, source: AuthSource): AuthState => {
+    if (source === 'qq' || source === 'netease') clearAccount(source)
+    return getAuthState()
+  })
+
+  ipcMain.handle(
+    'auth:playlists',
+    async (_e, source: AuthSource): Promise<AccountPlaylistSummary[]> => {
+      if (source !== 'qq' && source !== 'netease') throw new Error('只支持网易云和 QQ 音乐')
+      return await accountPlaylists(source)
     }
   )
 

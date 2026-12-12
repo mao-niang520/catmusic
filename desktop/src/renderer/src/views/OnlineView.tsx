@@ -1,9 +1,16 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent, MouseEvent } from 'react'
-import type { OnlinePlaylist, OnlineTrack } from '@shared/types'
+import type {
+  AccountPlaylistSummary,
+  AuthAccount,
+  AuthSource,
+  OnlinePlaylist,
+  OnlineTrack
+} from '@shared/types'
 import { Icon } from '../components/Icon'
 import { Cover } from '../components/Cover'
 import { OnlineRow } from '../components/OnlineRow'
+import { AuthDialog } from '../components/AuthDialog'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 import { useUI } from '../state/ui'
@@ -21,6 +28,7 @@ const SOURCE_LABELS: Record<OnlineTrack['source'], string> = {
   kugou: '酷狗'
 }
 const SOURCE_ORDER: OnlineTrack['source'][] = ['qq', 'netease', 'migu', 'kuwo', 'kugou']
+const AUTH_LABELS: Record<AuthSource, string> = { netease: '网易云', qq: 'QQ 音乐' }
 
 type Tab = 'search' | 'favorites' | 'playlists'
 
@@ -32,8 +40,15 @@ export function OnlineView(): JSX.Element {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [savingId, setSavingId] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
   const [searched, setSearched] = useState(false)
   const [sourceFilter, setSourceFilter] = useState<'all' | OnlineTrack['source']>('all')
+  const [accounts, setAccounts] = useState<AuthAccount[]>([])
+  const [authOpen, setAuthOpen] = useState(false)
+  const [authSource, setAuthSource] = useState<AuthSource>('netease')
+  const [accountLists, setAccountLists] = useState<AccountPlaylistSummary[]>([])
+  const [accountListsLoading, setAccountListsLoading] = useState(false)
+  const [importingAccount, setImportingAccount] = useState<string | null>(null)
 
   const currentId = usePlayer((s) => s.currentId)
   const onlineFavorites = useLibrary((s) => s.onlineFavorites)
@@ -67,6 +82,82 @@ export function OnlineView(): JSX.Element {
     () => (sourceFilter === 'all' ? results : results.filter((track) => track.source === sourceFilter)),
     [results, sourceFilter]
   )
+
+  useEffect(() => {
+    void window.catmusic
+      .authState()
+      .then((state) => setAccounts(state.accounts))
+      .catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    if (tab !== 'playlists' || accounts.length === 0) {
+      setAccountLists([])
+      return
+    }
+    let cancelled = false
+    setAccountListsLoading(true)
+    Promise.all(
+      accounts.map((account) =>
+        window.catmusic.accountPlaylists(account.source).catch(() => [] as AccountPlaylistSummary[])
+      )
+    )
+      .then((groups) => {
+        if (!cancelled) setAccountLists(groups.flat())
+      })
+      .finally(() => {
+        if (!cancelled) setAccountListsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab, accounts])
+
+  function login(source: AuthSource): void {
+    setAuthSource(source)
+    setAuthOpen(true)
+  }
+
+  function accountMenu(event: MouseEvent<HTMLButtonElement>, account: AuthAccount): void {
+    openMenu(event.clientX, event.clientY, [
+      {
+        label: '重新扫码登录',
+        icon: 'refresh',
+        onSelect: () => login(account.source)
+      },
+      {
+        label: `退出${AUTH_LABELS[account.source]}`,
+        icon: 'close',
+        danger: true,
+        onSelect: () => {
+          void window.catmusic.logoutAuth(account.source).then((state) => {
+            setAccounts(state.accounts)
+            setAccountLists([])
+            showToast(`已退出${AUTH_LABELS[account.source]}`, 'info')
+          })
+        }
+      }
+    ])
+  }
+
+  async function importAccountPlaylist(item: AccountPlaylistSummary): Promise<void> {
+    if (importingAccount) return
+    setImportingAccount(`${item.source}-${item.id}`)
+    try {
+      const data = await window.catmusic.importOnlinePlaylist(item.source, item.id)
+      const id = createOnlinePlaylist(data.name, data.tracks, {
+        importedFrom: data.source,
+        sourceId: data.sourceId,
+        cover: data.cover
+      })
+      setPlaylistId(id)
+      showToast(`已导入「${data.name}」 · ${data.tracks.length} 首`, 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导入歌单失败', 'error')
+    } finally {
+      setImportingAccount(null)
+    }
+  }
 
   async function runSearch(value: string): Promise<void> {
     const query = value.trim()
@@ -151,6 +242,57 @@ export function OnlineView(): JSX.Element {
         setPlaylistId(id)
       }
     })
+  }
+
+  function messageOf(err: unknown): string {
+    const raw = err instanceof Error ? err.message : String(err)
+    return raw.replace(/^Error invoking remote method '[^']+':\s*/i, '').replace(/^Error:\s*/i, '')
+  }
+
+  async function runImport(source: 'qq' | 'netease', input: string): Promise<void> {
+    const value = input.trim()
+    if (!value || importing) return
+    setImporting(true)
+    setError('')
+    try {
+      const data = await window.catmusic.importOnlinePlaylist(source, value)
+      const id = createOnlinePlaylist(data.name, data.tracks, {
+        importedFrom: data.source,
+        sourceId: data.sourceId,
+        cover: data.cover
+      })
+      setTab('playlists')
+      setPlaylistId(id)
+      showToast(`已导入「${data.name}」 · ${data.tracks.length} 首`, 'success')
+    } catch (err) {
+      const message = messageOf(err) || '导入歌单失败'
+      setError(message)
+      showToast(message, 'error')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  function promptImport(source: 'qq' | 'netease'): void {
+    openPrompt({
+      title: source === 'qq' ? '导入 QQ 音乐歌单' : '导入网易云歌单',
+      label: '歌单链接或 ID',
+      placeholder:
+        source === 'qq'
+          ? 'https://y.qq.com/n/ryqq/playlist/7039749142'
+          : 'https://music.163.com/#/playlist?id=3778678',
+      confirmLabel: '导入',
+      onSubmit: (value) => {
+        void runImport(source, value)
+      }
+    })
+  }
+
+  function importMenu(event: MouseEvent<HTMLButtonElement>): void {
+    openMenu(event.clientX, event.clientY, [
+      { label: '导入网易云歌单', icon: 'music', onSelect: () => promptImport('netease') },
+      { label: '导入 QQ 音乐歌单', icon: 'music', onSelect: () => promptImport('qq') }
+    ])
   }
 
   function promptRename(target: OnlinePlaylist): void {
@@ -261,9 +403,35 @@ export function OnlineView(): JSX.Element {
                 : '到设置里选择要搜索的音乐平台。'}
           </p>
         </div>
-        <div className="online-badge">
-          <span className="dot" />
-          在线试听 · 不占本地空间
+        <div className="online-head-right">
+          <div className="online-accounts">
+            {accounts.map((account) => (
+              <button
+                key={account.source}
+                className="online-account"
+                onClick={(event) => accountMenu(event, account)}
+                title="账号设置"
+              >
+                {account.avatar ? (
+                  <img src={account.avatar} alt="" />
+                ) : (
+                  <span className="online-account-fallback">{AUTH_LABELS[account.source].slice(0, 1)}</span>
+                )}
+                <span>{account.nickname}</span>
+              </button>
+            ))}
+            <button
+              className={`online-login ${accounts.length === 0 ? 'primary' : ''}`}
+              onClick={() => login(accounts.length > 0 ? accounts[0].source : 'netease')}
+            >
+              <Icon name="user" size={15} />
+              {accounts.length === 0 ? '登录账号' : '添加账号'}
+            </button>
+          </div>
+          <div className="online-badge">
+            <span className="dot" />
+            在线试听 · 不占本地空间
+          </div>
         </div>
       </header>
 
@@ -442,6 +610,70 @@ export function OnlineView(): JSX.Element {
         </section>
       )}
 
+      {tab === 'playlists' && !playlist && accounts.length === 0 && (
+        <div className="online-login-hint">
+          <span className="online-login-hint-icon">
+            <Icon name="user" size={18} />
+          </span>
+          <div>
+            <strong>登录后直接导入自己的歌单</strong>
+            <p>支持网易云音乐和 QQ 音乐扫码，不会读取密码。</p>
+          </div>
+          <button className="btn btn-accent" onClick={() => login('netease')}>
+            登录账号
+          </button>
+        </div>
+      )}
+
+      {tab === 'playlists' && !playlist && accounts.length > 0 && (
+        <section className="online-section online-account-section">
+          <div className="online-section-head">
+            <div>
+              <h2>我的歌单</h2>
+              <p>从已登录账号读取，点一下导入到本机在线歌单。</p>
+            </div>
+            <span className="online-section-note">
+              {accountListsLoading ? '正在读取…' : `${accountLists.length} 个`}
+            </span>
+          </div>
+          {accountListsLoading ? (
+            <div className="online-empty slim">
+              <span className="auth-spinner" />
+            </div>
+          ) : accountLists.length > 0 ? (
+            <div className="online-account-grid">
+              {accountLists.map((item) => {
+                const key = `${item.source}-${item.id}`
+                return (
+                  <button
+                    key={key}
+                    className="online-account-card"
+                    onClick={() => void importAccountPlaylist(item)}
+                    disabled={importingAccount !== null}
+                  >
+                    <Cover cover={item.cover} size={172} radius={14} seed={item.name} />
+                    <span className="online-account-card-meta">
+                      <strong>{item.name}</strong>
+                      <span>
+                        {AUTH_LABELS[item.source]} · {item.count} 首
+                      </span>
+                    </span>
+                    <span className="online-account-card-action">
+                      {importingAccount === key ? '导入中…' : '导入'}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="online-empty slim">
+              <Icon name="music" size={26} />
+              <p>这个账号下没有读到公开歌单。</p>
+            </div>
+          )}
+        </section>
+      )}
+
       {tab === 'playlists' && !playlist && (
         <section className="online-section">
           <div className="online-section-head">
@@ -449,10 +681,16 @@ export function OnlineView(): JSX.Element {
               <h2>在线歌单</h2>
               <p>把在线歌曲分门别类，不下载也能整单播放。</p>
             </div>
-            <button className="btn" onClick={() => promptCreate([])}>
-              <Icon name="plus" size={15} />
-              新建歌单
-            </button>
+            <div className="online-section-actions">
+              <button className="btn" onClick={importMenu} disabled={importing}>
+                <Icon name="download" size={15} />
+                {importing ? '导入中…' : '导入歌单'}
+              </button>
+              <button className="btn" onClick={() => promptCreate([])}>
+                <Icon name="plus" size={15} />
+                新建歌单
+              </button>
+            </div>
           </div>
           <div className="online-playlist-grid">
             <button className="online-playlist-create" onClick={() => promptCreate([])}>
@@ -494,7 +732,10 @@ export function OnlineView(): JSX.Element {
                 </div>
                 <div className="online-playlist-meta">
                   <strong>{item.name}</strong>
-                  <span>{item.tracks.length} 首</span>
+                  <span>
+                    {item.importedFrom ? `${SOURCE_LABELS[item.importedFrom]} · ` : ''}
+                    {item.tracks.length} 首
+                  </span>
                 </div>
                 <button
                   className="online-icon-btn more playlist-more"
@@ -520,8 +761,13 @@ export function OnlineView(): JSX.Element {
           </button>
           <div className="online-detail-head">
             <div className="online-detail-art">
-              {playlist.tracks.length > 0 ? (
-                <Cover cover={playlist.tracks[0].cover} size={148} radius={18} seed={playlist.name} />
+              {playlist.cover || playlist.tracks.length > 0 ? (
+                <Cover
+                  cover={playlist.cover ?? playlist.tracks[0]?.cover}
+                  size={148}
+                  radius={18}
+                  seed={playlist.name}
+                />
               ) : (
                 <span className="online-playlist-blank">
                   <Icon name="music" size={30} />
@@ -529,7 +775,9 @@ export function OnlineView(): JSX.Element {
               )}
             </div>
             <div className="online-detail-meta">
-              <div className="eyebrow">在线歌单</div>
+              <div className="eyebrow">
+                {playlist.importedFrom ? `${SOURCE_LABELS[playlist.importedFrom]} 导入` : '在线歌单'}
+              </div>
               <h2>{playlist.name}</h2>
               <p>{playlist.tracks.length} 首 · 创建于 {new Date(playlist.createdAt).toLocaleDateString('zh-CN')}</p>
               <div className="online-detail-actions">
@@ -565,6 +813,17 @@ export function OnlineView(): JSX.Element {
           )}
         </section>
       )}
+
+      <AuthDialog
+        open={authOpen}
+        source={authSource}
+        onClose={() => setAuthOpen(false)}
+        onSuccess={(account) => {
+          setAccounts((prev) => [...prev.filter((item) => item.source !== account.source), account])
+          setAuthOpen(false)
+          showToast(`已登录${AUTH_LABELS[account.source]} · ${account.nickname}`, 'success')
+        }}
+      />
     </div>
   )
 }

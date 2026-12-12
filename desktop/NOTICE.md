@@ -10,6 +10,12 @@ CatMusic Desktop 的原创代码与文档采用仓库根目录的 **PolyForm Non
 
 桌面版通过 npm 依赖使用 Electron、React、Vite、Zustand、music-metadata 等第三方组件，各自保留其原始许可证，详见 `node_modules` 中各包的 `LICENSE`。
 
+## 登录与第三方组件
+
+- **qqmusic-api-enhanced**（MIT AND Apache-2.0）：用于 QQ 音乐扫码登录与账号歌单读取，源码与许可见 <https://github.com/Cosmosuperbaka/qqmusic-api-enhanced>。
+- **qrcode-generator**（MIT）：用于把网易云登录地址绘制为本地二维码 SVG，源码与许可见 <https://github.com/kazuhikoarase/qrcode-generator>。
+- 扫码登录凭证只在主进程使用，并通过 Electron `safeStorage`（Windows DPAPI）加密后保存在本机 `auth.json`；应用不会上传账号密码或登录凭证。
+
 ## 在线音乐
 
 在线搜索、试听与下载仅调用各平台公开接口，音频与歌词版权归原平台及权利人所有。应用不缓存或再分发受版权保护的内容，是否可播放取决于平台返回的公开地址。

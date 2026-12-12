@@ -1,6 +1,6 @@
 {
   "name": "catmusic-desktop",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "CatMusic Desktop — a desktop music player with a living, audio-reactive interface.",
   "main": "./out/main/index.js",
   "author": "CatMusic",
@@ -15,7 +15,9 @@
     "dist:dir": "electron-vite build && electron-builder --win --x64 --dir"
   },
   "dependencies": {
-    "music-metadata": "13.2.2"
+    "music-metadata": "13.2.2",
+    "qqmusic-api-enhanced": "^1.0.11",
+    "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

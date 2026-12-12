@@ -1,4 +1,11 @@
-import type { OnlineResolved, OnlineSearchResponse, OnlineSource, OnlineTrack } from '../shared/types'
+import type {
+  OnlinePlaylistImport,
+  OnlineResolved,
+  OnlineSearchResponse,
+  OnlineSource,
+  OnlineTrack
+} from '../shared/types'
+import { getAuthCookie } from './auth'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -443,6 +450,147 @@ export async function searchOnline(
   }
 }
 
+function playlistText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function playlistIdFrom(source: 'qq' | 'netease', input: string): string {
+  const value = input.trim()
+  if (!value) throw new Error(source === 'qq' ? '粘贴 QQ 音乐歌单链接或 ID' : '粘贴网易云歌单链接或 ID')
+  if (/^\d{4,20}$/.test(value)) return value
+
+  if (source === 'netease' && /(?:y\.qq\.com|qq\.com)/i.test(value)) {
+    throw new Error('这像是 QQ 音乐链接，请用「导入 QQ 音乐歌单」')
+  }
+  if (source === 'qq' && /music\.163\.com|163cn\.tv/i.test(value)) {
+    throw new Error('这像是网易云链接，请用「导入网易云歌单」')
+  }
+
+  const patterns =
+    source === 'qq'
+      ? [/(?:playlist\/|disstid=|[?&]id=)(\d{4,20})/i]
+      : [/(?:playlist[\/?].*?[?&]?id=|[?&]id=)(\d{4,20})/i, /playlist\/(\d{4,20})/i]
+  for (const pattern of patterns) {
+    const match = value.match(pattern)
+    if (match?.[1]) return match[1]
+  }
+  throw new Error(
+    source === 'qq'
+      ? '没认出歌单 ID，请复制形如 https://y.qq.com/n/ryqq/playlist/123456 的链接'
+      : '没认出歌单 ID，请复制形如 https://music.163.com/#/playlist?id=123456 的链接'
+  )
+}
+
+function mapQQPlaylistSong(item: any): OnlineTrack {
+  const singers: string[] = Array.isArray(item?.singer)
+    ? item.singer.map((s: any) => playlistText(s?.name)).filter(Boolean)
+    : []
+  const albumMid = String(item?.album?.mid ?? '')
+  return {
+    source: 'qq',
+    id: String(item?.mid ?? item?.songmid ?? ''),
+    title: playlistText(item?.name ?? item?.songname ?? item?.title),
+    artist: singers.join(' / ') || '未知歌手',
+    album: playlistText(item?.album?.name ?? item?.albumname),
+    duration: Number(item?.interval ?? 0) || 0,
+    cover: coverOf(albumMid),
+    quality: bestQuality(item?.file) || '标准',
+    vip: Boolean(item?.pay?.pay_play || item?.pay?.pay_down),
+    mediaMid: String(item?.file?.media_mid ?? item?.strMediaMid ?? '') || null
+  }
+}
+
+function mapNeteasePlaylistSong(item: any): OnlineTrack {
+  const artists: any[] = Array.isArray(item?.ar) ? item.ar : Array.isArray(item?.artists) ? item.artists : []
+  const album = item?.al ?? item?.album ?? {}
+  const cover = typeof album?.picUrl === 'string' && album.picUrl ? `${album.picUrl}?param=300y300` : null
+  return {
+    source: 'netease',
+    id: String(item?.id ?? ''),
+    title: playlistText(item?.name),
+    artist: artists.map((artist) => playlistText(artist?.name)).filter(Boolean).join(' / ') || '未知歌手',
+    album: playlistText(album?.name),
+    duration: Math.round(Number(item?.dt ?? item?.duration ?? 0) / 1000) || 0,
+    cover,
+    quality: '标准',
+    vip: Number(item?.fee) === 1 || Number(item?.fee) === 4
+  }
+}
+
+async function fetchQQPlaylist(id: string, cookie = ''): Promise<OnlinePlaylistImport> {
+  const url =
+    'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=' +
+    encodeURIComponent(id) +
+    '&format=json'
+  const body = await getJson(url, 12000, {
+    Referer: 'https://y.qq.com/',
+    ...(cookie ? { Cookie: cookie } : {})
+  })
+  const cd = body?.cdlist?.[0]
+  if (!cd) {
+    throw new Error(
+      Number(body?.subcode) === 4000 ? '这个 QQ 音乐歌单是私密的，无法导入' : '没有找到这个 QQ 音乐歌单，确认歌单是公开的'
+    )
+  }
+  const songs: any[] = Array.isArray(cd.songlist) ? cd.songlist : []
+  const tracks: OnlineTrack[] = songs.map(mapQQPlaylistSong).filter((track) => track.id && track.title)
+  if (tracks.length === 0) throw new Error('这个 QQ 音乐歌单里没有可导入的歌曲')
+  const cover =
+    typeof cd.logo === 'string' && cd.logo
+      ? cd.logo.replace(/^http:\/\//i, 'https://')
+      : tracks.find((track) => track.cover)?.cover ?? null
+  return {
+    source: 'qq',
+    sourceId: id,
+    name: playlistText(cd.dissname) || 'QQ 音乐歌单',
+    cover,
+    description: playlistText(cd.desc) || `来自 QQ 音乐 · ${playlistText(cd.nickname)}`,
+    total: Number(cd.songnum) || tracks.length,
+    tracks
+  }
+}
+
+async function fetchNeteasePlaylist(id: string, cookie = ''): Promise<OnlinePlaylistImport> {
+  const body = await getJson(
+    `https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(id)}&n=1000&s=0`,
+    12000,
+    { ...NETEASE, ...(cookie ? { Cookie: cookie } : {}) }
+  )
+  const playlist = body?.playlist ?? body?.result
+  if (!playlist) throw new Error('没有找到这个网易云歌单，确认歌单是公开的')
+  const rawTracks: any[] = Array.isArray(playlist.tracks) ? playlist.tracks : []
+  const tracks: OnlineTrack[] = rawTracks
+    .map((item) => mapNeteasePlaylistSong(item))
+    .filter((track) => track.id && track.title)
+  if (tracks.length === 0) throw new Error('这个网易云歌单里没有可导入的歌曲')
+  return {
+    source: 'netease',
+    sourceId: id,
+    name: playlistText(playlist.name) || '网易云歌单',
+    cover: typeof playlist.coverImgUrl === 'string' ? `${playlist.coverImgUrl}?param=400y400` : null,
+    description: playlistText(playlist.description) || `来自网易云音乐 · ${playlistText(playlist.creator?.nickname)}`,
+    total: Number(playlist.trackCount) || tracks.length,
+    tracks
+  }
+}
+
+export async function importOnlinePlaylist(
+  source: 'qq' | 'netease',
+  input: string
+): Promise<OnlinePlaylistImport> {
+  if (source !== 'qq' && source !== 'netease') throw new Error('只支持导入 QQ 音乐和网易云歌单')
+  const id = playlistIdFrom(source, input)
+  const cookie = getAuthCookie(source)
+  return source === 'qq' ? fetchQQPlaylist(id, cookie) : fetchNeteasePlaylist(id, cookie)
+}
+
 function pickUrl(data: any): string {
   const candidates = [data?.url, data?.data?.url, data?.link, data?.data?.link]
   for (const value of candidates) {
@@ -499,7 +647,10 @@ function cleanLyric(raw: string): string {
   const text = raw.trim()
   if (!text) return ''
   if (/没有填词|纯音乐|此歌曲为没有/.test(text) && text.length < 80) return ''
-  return text
+  const credit =
+    /^\s*(?:\[\d{1,2}:\d{1,2}(?:[.:]\d{1,3})?\]\s*)?(?:作词|作曲|编曲|制作人|出品|监制|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|统筹|企划|发行|词|曲)\s*[:：]/i
+  const lines = text.split(/\r?\n/).filter((line) => !credit.test(line))
+  return lines.join('\n').trim()
 }
 
 async function officialUrl(track: OnlineTrack): Promise<OnlineResolved | null> {
@@ -538,6 +689,9 @@ async function officialUrl(track: OnlineTrack): Promise<OnlineResolved | null> {
 }
 
 async function resolveNetease(track: OnlineTrack): Promise<OnlineResolved> {
+  if (track.vip) {
+    throw new Error('这首网易云 VIP 歌曲需要会员，换一首非 VIP 的试试')
+  }
   const url = `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(track.id)}.mp3`
   let lrc = ''
   try {

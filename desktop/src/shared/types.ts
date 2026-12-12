@@ -103,6 +103,19 @@ export interface OnlinePlaylist {
   tracks: OnlineTrack[]
   createdAt: number
   updatedAt: number
+  importedFrom?: 'qq' | 'netease'
+  sourceId?: string
+  cover?: string | null
+}
+
+export interface OnlinePlaylistImport {
+  source: 'qq' | 'netease'
+  sourceId: string
+  name: string
+  cover: string | null
+  description: string
+  total: number
+  tracks: OnlineTrack[]
 }
 
 export interface OnlineResolved {
@@ -111,6 +124,46 @@ export interface OnlineResolved {
   ext: string
   quality: string
   lrc: string
+}
+
+export type AuthSource = 'qq' | 'netease'
+
+export interface AuthAccount {
+  source: AuthSource
+  userId: string
+  nickname: string
+  avatar: string | null
+  vip: boolean
+}
+
+export interface AuthState {
+  accounts: AuthAccount[]
+}
+
+export interface AuthQrStart {
+  source: AuthSource
+  sessionId: string
+  /** 网易云用 SVG；QQ 用官方二维码图片 data URL。 */
+  qrImage?: string
+  qrSvg?: string
+  expiresAt: number
+}
+
+export type AuthQrStatus = 'waiting' | 'scanned' | 'success' | 'expired' | 'refused' | 'error'
+
+export interface AuthQrPoll {
+  status: AuthQrStatus
+  message: string
+  account?: AuthAccount
+}
+
+export interface AccountPlaylistSummary {
+  source: AuthSource
+  id: string
+  name: string
+  cover: string | null
+  count: number
+  description: string
 }
 
 export interface OnlineDownloadResult {

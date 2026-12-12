@@ -6,6 +6,12 @@ import type {
   LyricsSyncPayload,
   MigrationExportResult,
   MigrationImportResult,
+  AccountPlaylistSummary,
+  AuthQrPoll,
+  AuthQrStart,
+  AuthSource,
+  AuthState,
+  OnlinePlaylistImport,
   OnlineResolved,
   OnlineSearchResponse,
   OnlineSource,
@@ -26,6 +32,15 @@ const api = {
   lyrics: (trackId: string): Promise<LyricsPayload | null> => ipcRenderer.invoke('lyrics:get', trackId),
   onlineSearch: (keyword: string, sources?: OnlineSource[]): Promise<OnlineSearchResponse> =>
     ipcRenderer.invoke('online:search', keyword, sources),
+  importOnlinePlaylist: (source: 'qq' | 'netease', input: string): Promise<OnlinePlaylistImport> =>
+    ipcRenderer.invoke('online:playlist', source, input),
+  authState: (): Promise<AuthState> => ipcRenderer.invoke('auth:state'),
+  startAuth: (source: AuthSource): Promise<AuthQrStart> => ipcRenderer.invoke('auth:start', source),
+  pollAuth: (source: AuthSource, sessionId: string): Promise<AuthQrPoll> =>
+    ipcRenderer.invoke('auth:poll', source, sessionId),
+  logoutAuth: (source: AuthSource): Promise<AuthState> => ipcRenderer.invoke('auth:logout', source),
+  accountPlaylists: (source: AuthSource): Promise<AccountPlaylistSummary[]> =>
+    ipcRenderer.invoke('auth:playlists', source),
   onlineResolve: (track: OnlineTrack): Promise<OnlineResolved> =>
     ipcRenderer.invoke('online:resolve', track),
   downloadOnline: (track: OnlineTrack): Promise<OnlineDownloadResult> =>
