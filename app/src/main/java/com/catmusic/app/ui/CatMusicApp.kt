@@ -62,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -83,10 +84,13 @@ import com.catmusic.app.data.HomeBackgroundStyle
 import com.catmusic.app.data.ImportState
 import com.catmusic.app.data.Track
 import com.catmusic.app.online.OnlineAudioBus
+import com.catmusic.app.online.OnlinePlayback
 import com.catmusic.app.ui.components.AppTab
 import com.catmusic.app.ui.components.CatBottomBar
 import com.catmusic.app.ui.components.GlassBackdrop
 import com.catmusic.app.ui.components.GlassBackdropView
+import com.catmusic.app.ui.components.mainEnter
+import com.catmusic.app.ui.components.rememberMainEnterAnimation
 import com.catmusic.app.ui.components.LocalAdaptiveMotionNanos
 import com.catmusic.app.ui.components.LocalMotionFrameRate
 import com.catmusic.app.ui.components.MiniPlayer
@@ -118,8 +122,21 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val controller by viewModel.controller.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
+    val migrationProgress by viewModel.migrationProgress.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val quickLinks by viewModel.quickLinks.collectAsStateWithLifecycle()
+    val onlineFavorites by viewModel.onlineFavorites.collectAsStateWithLifecycle()
+    val onlineSavingKeys by viewModel.onlineSavingKeys.collectAsStateWithLifecycle()
+    val onlinePlaylists by viewModel.onlinePlaylists.collectAsStateWithLifecycle()
+    val downloadedOnlineKeys = remember(onlineFavorites, tracks) {
+        val libraryIds = tracks.mapTo(HashSet()) { it.id }
+        onlineFavorites.asSequence()
+            .filter { favorite ->
+                OnlinePlayback.libraryTrackId(favorite) in libraryIds
+            }
+            .map { it.key }
+            .toSet()
+    }
     val homeBackgroundStyle by viewModel.homeBackgroundStyle.collectAsStateWithLifecycle()
     val customHomeBackgroundName by viewModel.customHomeBackground.collectAsStateWithLifecycle()
     val audioReactiveEnabled by viewModel.audioReactiveEnabled.collectAsStateWithLifecycle()
@@ -129,6 +146,7 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
     val fadeInMs by viewModel.fadeInMs.collectAsStateWithLifecycle()
     val fadeOutMs by viewModel.fadeOutMs.collectAsStateWithLifecycle()
     val desktopLyricsEnabled by viewModel.desktopLyricsEnabled.collectAsStateWithLifecycle()
+    val desktopLyricsConfig by viewModel.desktopLyricsConfig.collectAsStateWithLifecycle()
     val libraryLayoutStyle by viewModel.libraryLayoutStyle.collectAsStateWithLifecycle()
     val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
     val player = rememberPlayerUiSnapshot(controller)
@@ -145,6 +163,10 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.Library) }
     var onlineTabOpened by rememberSaveable { mutableStateOf(false) }
     var playerOpen by rememberSaveable { mutableStateOf(false) }
+    // 首屏编排只播放一次：这两个标记放在 CatMusicApp 根部并交给
+    // rememberSaveable 保存，切 tab / 返回 / 旋转 / 后台恢复都不会重置。
+    var homeEntryPlayed by rememberSaveable { mutableStateOf(false) }
+    var playerEntryPlayed by rememberSaveable { mutableStateOf(false) }
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
     var artworkTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var lyricsTargetId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -158,6 +180,37 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
         animationSpec = tween(280, easing = FastOutSlowInEasing),
         label = "mainChromeAlpha"
     )
+
+    // 首页的整条时间轴放在根部：LibraryScreen 在 tab 切换时会离开组合，
+    // 但时间轴和“已播放”标记仍然留在根部，所以回来时不会重播。
+    // play 只在本次组合的第一次取值；onStarted 翻转标记后不会反向播放。
+    val playHomeEntry = remember { !homeEntryPlayed }
+    val homeEntry = rememberMainEnterAnimation(
+        play = playHomeEntry,
+        onStarted = { homeEntryPlayed = true },
+        label = "homeEntry"
+    )
+    val homeBackgroundPhase = homeEntry.background()
+    LaunchedEffect(homeEntry, homeBackgroundPhase) {
+        val backdrop = GlassBackdrop.current() as? GlassBackdropView
+            ?: return@LaunchedEffect
+        try {
+            snapshotFlow { homeBackgroundPhase.progress.value }.collect { progress ->
+                backdrop.alpha = progress.coerceIn(0f, 1f)
+                val scale = if (homeEntry.reduceMotion) {
+                    1f
+                } else {
+                    0.98f + 0.02f * progress
+                }
+                backdrop.scaleX = scale
+                backdrop.scaleY = scale
+            }
+        } finally {
+            backdrop.alpha = 1f
+            backdrop.scaleX = 1f
+            backdrop.scaleY = 1f
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -360,19 +413,48 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                     durationMs = player.durationMs,
                     artworkFile = metadata.artworkUri?.lastPathSegment,
                     mimeType = item.localConfiguration?.mimeType,
-                    addedAt = 0L
+                    addedAt = 0L,
+                    lyricsFile = metadata.extras
+                        ?.getString(OnlinePlayback.EXTRA_LYRICS_FILE),
+                    sourceName = metadata.extras
+                        ?.getString(OnlinePlayback.EXTRA_SOURCE_NAME)
                 )
             }
         }
+    }
+    val currentIsOnline = currentTrack != null &&
+        tracks.none { it.id == currentTrack.id }
+    val saveCurrentOnlineTrack: () -> Unit = {
+        currentTrack?.let { viewModel.saveOnlineTrack(it.id) }
     }
     LaunchedEffect(
         currentTrack?.id,
         currentTrack?.artworkFile,
         homeBackgroundStyle,
-        customHomeBackgroundFile
+        customHomeBackgroundFile,
+        playerOpen
     ) {
         val backdrop = GlassBackdrop.current() as? GlassBackdropView ?: return@LaunchedEffect
         val track = currentTrack
+
+        // The player's QWEA0 lens samples this native View, not the Compose
+        // Canvas above it. While the player is open, keep the native backdrop
+        // on the same sleeve-colour scene as DreamyPlayerBackdrop so the dock
+        // refracts the dream field instead of the home preset or a black base.
+        if (playerOpen && track != null) {
+            val artwork = track.artworkFile
+                ?.let { name -> File(context.filesDir, "artwork/$name") }
+                ?.takeIf { it.exists() }
+            if (artwork != null) {
+                backdrop.setCover(artwork)
+            } else {
+                backdrop.setAlbumColors(
+                    coverPalette(track.id).map { it.toArgb() }.toIntArray()
+                )
+            }
+            return@LaunchedEffect
+        }
+
         // Always synchronise the selected preset into the native scene. The
         // previous logic applied only a cover while a track was playing and
         // never cleared the old METABALL style, so switching away from
@@ -513,6 +595,8 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 if (!playerOpen) {
+                    val miniPlayerEntry = homeEntry.chrome(0)
+                    val bottomBarEntry = homeEntry.chrome(1)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -542,7 +626,8 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                                             track = track,
                                             player = player,
                                             onOpen = { playerOpen = true },
-                                            onToggle = { viewModel.togglePlayback() }
+                                            onToggle = { viewModel.togglePlayback() },
+                                            modifier = Modifier.mainEnter(miniPlayerEntry)
                                         )
                                     }
                                     Spacer(Modifier.height(10.dp))
@@ -559,7 +644,8 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                                     // players still never overlap.
                                     if (tab == AppTab.Online) onlineTabOpened = true
                                     selectedTab = tab
-                                }
+                                },
+                                modifier = Modifier.mainEnter(bottomBarEntry)
                             )
                         }
                     }
@@ -610,7 +696,8 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                             onShowImport = { showImportSheet = true },
                             onDeleteTrack = { pendingDeleteTrack = it },
                             onOpenTrackInfo = openTrackInfo,
-                            onAddToPlaylist = { addToPlaylistTrackId = it.id }
+                            onAddToPlaylist = { addToPlaylistTrackId = it.id },
+                            entry = homeEntry
                         )
 
                         AppTab.Online -> Box(Modifier.fillMaxSize())
@@ -629,7 +716,43 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                             onAddTracks = viewModel::addTracksToPlaylist,
                             onRemoveTrack = viewModel::removeTrackFromPlaylist,
                             onMoveTrack = viewModel::moveTrackInPlaylist,
-                            onShowImport = { showImportSheet = true }
+                            onShowImport = { showImportSheet = true },
+                            onlineFavorites = onlineFavorites,
+                            onlinePlaylists = onlinePlaylists,
+                            downloadedOnlineKeys = downloadedOnlineKeys,
+                            onPlayOnlineQueue = { list, key ->
+                                viewModel.playOnlineFavorites(list, key)
+                            },
+                            onCreateOnlinePlaylist = { name ->
+                                viewModel.createOnlinePlaylist(name)
+                            },
+                            onRenameOnlinePlaylist = viewModel::renameOnlinePlaylist,
+                            onDeleteOnlinePlaylist = viewModel::deleteOnlinePlaylist,
+                            onAddToOnlinePlaylist = viewModel::addFavoritesToOnlinePlaylist,
+                            onRemoveFromOnlinePlaylist = viewModel::removeFavoriteFromOnlinePlaylist,
+                            onPlayOnlineFavorite = { favorite ->
+                                viewModel.playOnlineFavorites(
+                                    listOf(favorite),
+                                    favorite.key
+                                )
+                            },
+                            onPlayAllOnlineFavorites = { favorites ->
+                                viewModel.playOnlineFavorites(
+                                    favorites,
+                                    favorites.firstOrNull()?.key
+                                )
+                            },
+                            onRemoveOnlineFavorite = { favorite ->
+                                viewModel.removeOnlineFavorite(favorite.key)
+                            },
+                            onSaveOnlineFavorite = { favorite ->
+                                viewModel.saveOnlineFavorite(favorite)
+                            },
+                            onlineSavingKeys = onlineSavingKeys,
+                            onGoOnline = {
+                                onlineTabOpened = true
+                                selectedTab = AppTab.Online
+                            }
                         )
 
                         AppTab.Stats -> StatsScreen(
@@ -661,11 +784,17 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                             onSelectLyricTranslationMode = viewModel::setLyricTranslationMode,
                             desktopLyricsEnabled = desktopLyricsEnabled,
                             onToggleDesktopLyrics = viewModel::setDesktopLyricsEnabled,
+                            desktopLyricsLocked = desktopLyricsConfig.locked,
+                            onSetDesktopLyricsLocked = viewModel::setDesktopLyricsLocked,
                             onPickMixed = { openMixedFilesLauncher.launch(arrayOf("*/*")) },
                             onPickFiles = { openFilesLauncher.launch(arrayOf("audio/*")) },
                             onPickFolder = { openFolderLauncher.launch(null) },
                             onClearLibrary = viewModel::clearLibrary,
-                            onResetStats = viewModel::resetStatistics
+                            onResetStats = viewModel::resetStatistics,
+                            migrationProgress = migrationProgress,
+                            onSaveMigration = viewModel::saveMigrationFile,
+                            onShareMigration = viewModel::shareMigrationFile,
+                            onImportMigration = viewModel::importMigrationFile
                         )
                     }
                 }
@@ -720,6 +849,8 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                     track = track,
                     player = player,
                     isLandscape = isLandscape,
+                    playEntryAnimation = !playerEntryPlayed,
+                    onEntryStarted = { playerEntryPlayed = true },
                     onClose = { playerOpen = false },
                     onToggle = viewModel::togglePlayback,
                     onNext = viewModel::next,
@@ -744,10 +875,13 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                     onFadeInChange = viewModel::setFadeInMs,
                     onFadeOutChange = viewModel::setFadeOutMs,
                     desktopLyricsEnabled = desktopLyricsEnabled,
+                    desktopLyricsConfig = desktopLyricsConfig,
                     onToggleDesktopLyrics = toggleDesktopLyrics,
                     sleepTimerRemainingMs = sleepTimerRemainingMs,
                     onSetSleepTimer = viewModel::setSleepTimer,
-                    onClearSleepTimer = viewModel::clearSleepTimer
+                    onClearSleepTimer = viewModel::clearSleepTimer,
+                    onlineTrack = currentIsOnline,
+                    onSaveOnlineTrack = saveCurrentOnlineTrack
                 )
             }
         }

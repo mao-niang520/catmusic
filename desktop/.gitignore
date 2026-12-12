@@ -1,0 +1,8 @@
+node_modules/
+out/
+release/
+.cache/
+demo-music/
+shots/
+*.tsbuildinfo
+.v18-*

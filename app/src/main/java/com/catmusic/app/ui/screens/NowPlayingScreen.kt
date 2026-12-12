@@ -4,7 +4,9 @@ import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -54,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -65,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -73,12 +77,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -90,29 +96,38 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.catmusic.app.R
 import com.catmusic.app.data.AdaptiveMotion
 import com.catmusic.app.data.AudioVisualLevel
+import com.catmusic.app.data.DesktopLyricsConfig
+import com.catmusic.app.data.LyricMotionStyle
 import com.catmusic.app.data.LyricDisplayLoader
 import com.catmusic.app.data.LyricFrameRate
 import com.catmusic.app.data.LyricTranslationMode
 import com.catmusic.app.data.Track
+import com.catmusic.app.ui.components.MainEnterAnimation
+import com.catmusic.app.ui.components.MainEnterPhase
+import com.catmusic.app.ui.components.mainEnter
+import com.catmusic.app.ui.components.mainEnterBlur
+import com.catmusic.app.ui.components.rememberMainEnterAnimation
 import com.catmusic.app.playback.AudioEnergy
 import com.catmusic.app.playback.AudioReactiveSignal
 import com.catmusic.app.ui.components.CoverArt
 import com.catmusic.app.ui.components.CoverStage
+import com.catmusic.app.ui.components.DreamyPlayerBackdrop
 import com.catmusic.app.ui.components.GlassDropdownMenu
 import com.catmusic.app.ui.components.ImmersiveLyrics
 import com.catmusic.app.ui.components.LiquidGlassSurface
 import com.catmusic.app.ui.components.LocalAdaptiveMotionNanos
 import com.catmusic.app.ui.components.LocalSceneRipple
-import com.catmusic.app.ui.components.MetaballFluidBackdrop
 import com.catmusic.app.ui.components.PlayerUiSnapshot
 import com.catmusic.app.ui.components.bouncyClickable
 import com.catmusic.app.ui.components.coverPalette
+import com.catmusic.app.ui.components.rememberLyricFloatPhase
 import com.catmusic.app.ui.theme.CatCream
 import com.catmusic.app.util.ParsedLyrics
 import com.catmusic.app.ui.theme.CatPeach
@@ -177,6 +192,8 @@ fun NowPlayingScreen(
     track: Track?,
     player: PlayerUiSnapshot,
     isLandscape: Boolean,
+    playEntryAnimation: Boolean = false,
+    onEntryStarted: () -> Unit = {},
     onClose: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
@@ -189,6 +206,8 @@ fun NowPlayingScreen(
     onOpenTrackInfo: (Track) -> Unit,
     onRequestLyrics: (Track) -> Unit,
     onToggleOrientation: () -> Unit,
+    onlineTrack: Boolean = false,
+    onSaveOnlineTrack: () -> Unit = {},
     audioReactiveOn: Boolean,
     onToggleAudioReactive: () -> Unit,
     audioVisualLevel: AudioVisualLevel,
@@ -199,6 +218,7 @@ fun NowPlayingScreen(
     onFadeInChange: (Int) -> Unit,
     onFadeOutChange: (Int) -> Unit,
     desktopLyricsEnabled: Boolean,
+    desktopLyricsConfig: DesktopLyricsConfig,
     onToggleDesktopLyrics: () -> Unit,
     sleepTimerRemainingMs: Long,
     onSetSleepTimer: (Int) -> Unit,
@@ -209,6 +229,19 @@ fun NowPlayingScreen(
         track?.let { coverPalette(it.id).last() } ?: Color(0xFFD8C2A6)
     }
     val accent = rememberArtworkAccent(track, fallbackAccent)
+    // A second, more chromatic read of the same sleeve is used only by the
+    // large light field. The UI accent stays soft for labels and icons; this
+    // one keeps a black-and-white cover from turning the whole screen grey.
+    val dreamAccent = rememberArtworkDreamAccent(track, accent)
+    // 播放页有独立的一条首屏时间轴；playEntryAnimation 只在第一次打开
+    // 播放页时为 true，父级在 onEntryStarted 中立刻记录“已播放”。
+    // 本次组合内捕获初始值，旋转/重组时不会因为标志翻转而反向播放。
+    val playEntry = remember { playEntryAnimation }
+    val entry = rememberMainEnterAnimation(
+        play = playEntry,
+        onStarted = onEntryStarted,
+        label = "playerEntry"
+    )
     val durationMs = when {
         player.durationMs > 0L -> player.durationMs
         track != null -> track.durationMs
@@ -247,10 +280,19 @@ fun NowPlayingScreen(
     }
 
     // Turning 音浪 on opens the lyric stage; opening lyrics on its own never
-    // changes the 音浪 preference.
+    // changes the 音浪 preference. When 音浪 is already on but the player has
+    // returned to the cover, the same button should re-enter the sound field
+    // instead of silently switching the effect off.
     val handleToggleAudioReactive: () -> Unit = {
-        if (!audioReactiveOn) showLyrics = true
-        onToggleAudioReactive()
+        when {
+            !audioReactiveOn -> {
+                showLyrics = true
+                onToggleAudioReactive()
+            }
+
+            !showLyrics -> showLyrics = true
+            else -> onToggleAudioReactive()
+        }
     }
 
     val coverEnter = fadeIn(tween(360, easing = FastOutSlowInEasing)) +
@@ -273,6 +315,18 @@ fun NowPlayingScreen(
             // sampled by every liquid-glass control.
             .blockPlayerTouches()
     ) {
+        // One scene for both the cover page and the lyric page. It is the
+        // first child of the player and ignores WindowInsets on purpose: the
+        // atmosphere must continue behind the cutout and the gesture bar.
+        // Controls above it still respect safe drawing insets.
+        val backgroundPhase = entry.background()
+        DreamyPlayerBackdrop(
+            accent = dreamAccent,
+            modifier = Modifier
+                .fillMaxSize()
+                .mainEnter(backgroundPhase)
+        )
+
         // The two scenes cross-fade instead of swapping instantly. The cover
         // is removed once it has faded out, so the WebView remains the only
         // heavy scene while lyrics are open.
@@ -283,95 +337,81 @@ fun NowPlayingScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             Box(Modifier.fillMaxSize()) {
-                MetaballFluidBackdrop()
+                val topBarPhase = entry.chrome(0)
 
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .safeDrawingPadding()
                 ) {
-                    PlayerTopBar(
-                        track = track,
-                        formatLabel = formatLabel,
-                        isLandscape = isLandscape,
-                        audioReactiveOn = audioReactiveOn,
-                        onClose = onClose,
-                        onRequestArtwork = {
-                            showLyrics = false
-                            track?.let(onRequestArtwork)
-                        },
-                        onOpenTrackInfo = {
-                            track?.let(onOpenTrackInfo)
-                        },
-                        onRequestLyrics = handleRequestLyrics,
-                        onToggleAudioReactive = handleToggleAudioReactive,
-                        onToggleOrientation = onToggleOrientation,
-                        desktopLyricsEnabled = desktopLyricsEnabled,
-                        onToggleDesktopLyrics = onToggleDesktopLyrics,
-                        fadeInMs = fadeInMs,
-                        fadeOutMs = fadeOutMs,
-                        onFadeInChange = onFadeInChange,
-                        onFadeOutChange = onFadeOutChange,
-                        sleepTimerRemainingMs = sleepTimerRemainingMs,
-                        onSetSleepTimer = onSetSleepTimer,
-                        onClearSleepTimer = onClearSleepTimer,
-                        onMenuOpened = triggerMenuRipple
-                    )
+                    Box(Modifier.mainEnter(topBarPhase)) {
+                        PlayerTopBar(
+                            track = track,
+                            formatLabel = formatLabel,
+                            isLandscape = isLandscape,
+                            audioReactiveOn = audioReactiveOn,
+                            onClose = onClose,
+                            onRequestArtwork = {
+                                showLyrics = false
+                                track?.let(onRequestArtwork)
+                            },
+                            onOpenTrackInfo = {
+                                track?.let(onOpenTrackInfo)
+                            },
+                            onRequestLyrics = handleRequestLyrics,
+                            onToggleAudioReactive = handleToggleAudioReactive,
+                            onToggleOrientation = onToggleOrientation,
+                            desktopLyricsEnabled = desktopLyricsEnabled,
+                            onToggleDesktopLyrics = onToggleDesktopLyrics,
+                            fadeInMs = fadeInMs,
+                            fadeOutMs = fadeOutMs,
+                            onFadeInChange = onFadeInChange,
+                            onFadeOutChange = onFadeOutChange,
+                            sleepTimerRemainingMs = sleepTimerRemainingMs,
+                            onSetSleepTimer = onSetSleepTimer,
+                            onClearSleepTimer = onClearSleepTimer,
+                            onMenuOpened = triggerMenuRipple,
+                            onlineTrack = onlineTrack,
+                            onSaveOnlineTrack = onSaveOnlineTrack
+                        )
+                    }
 
                     if (isLandscape) {
-                        LandscapePlayerBody(
+                        MinimalPlayerPage(
                             track = track,
                             player = player,
                             accent = accent,
-                            formatLabel = formatLabel,
                             durationMs = durationMs,
                             translationMode = translationMode,
-                            effectsEnabled = audioReactiveOn,
                             onSeek = onSeek,
+                            onToggle = onToggle,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                            onToggleShuffle = onToggleShuffle,
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleLyrics = { showLyrics = true },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
                         )
                     } else {
-                        PortraitPlayerBody(
+                        MinimalPortraitPage(
                             track = track,
                             player = player,
                             accent = accent,
-                            formatLabel = formatLabel,
-                            effectsEnabled = audioReactiveOn,
+                            durationMs = durationMs,
+                            onSeek = onSeek,
+                            onToggle = onToggle,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                            onToggleShuffle = onToggleShuffle,
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleLyrics = { showLyrics = !showLyrics },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
                         )
                     }
-
-                    PlayerDock(
-                        trackId = track?.id,
-                        player = player,
-                        accent = accent,
-                        durationMs = durationMs,
-                        isLandscape = isLandscape,
-                        showLyrics = showLyrics,
-                        audioReactiveOn = audioReactiveOn,
-                        desktopLyricsEnabled = desktopLyricsEnabled,
-                        onToggleLyrics = { showLyrics = !showLyrics },
-                        onToggleDesktopLyrics = onToggleDesktopLyrics,
-                        onToggleAudioReactive = handleToggleAudioReactive,
-                        onSeek = onSeek,
-                        onToggle = onToggle,
-                        onNext = onNext,
-                        onPrevious = onPrevious,
-                        onToggleShuffle = onToggleShuffle,
-                        onCycleRepeat = onCycleRepeat,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                start = if (isLandscape) 18.dp else 13.dp,
-                                end = if (isLandscape) 18.dp else 13.dp,
-                                top = if (isLandscape) 2.dp else 4.dp,
-                                bottom = if (isLandscape) 6.dp else 7.dp
-                            )
-                    )
                 }
             }
         }
@@ -424,6 +464,7 @@ fun NowPlayingScreen(
                         audioReactiveOn = audioReactiveOn,
                         translationMode = translationMode,
                         desktopLyricsEnabled = desktopLyricsEnabled,
+                        desktopLyricsConfig = desktopLyricsConfig,
                         onToggleDesktopLyrics = onToggleDesktopLyrics,
                         onCloseLyrics = { showLyrics = false },
                         onToggle = onToggle,
@@ -443,6 +484,8 @@ fun NowPlayingScreen(
                         onSetSleepTimer = onSetSleepTimer,
                         onClearSleepTimer = onClearSleepTimer,
                         onMenuOpened = triggerMenuRipple,
+                        onlineTrack = onlineTrack,
+                        onSaveOnlineTrack = onSaveOnlineTrack,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -463,6 +506,7 @@ private fun ImmersiveLyricsScreen(
     audioReactiveOn: Boolean,
     translationMode: LyricTranslationMode,
     desktopLyricsEnabled: Boolean,
+    desktopLyricsConfig: DesktopLyricsConfig,
     onToggleDesktopLyrics: () -> Unit,
     onCloseLyrics: () -> Unit,
     onToggle: () -> Unit,
@@ -482,6 +526,8 @@ private fun ImmersiveLyricsScreen(
     sleepTimerRemainingMs: Long,
     onSetSleepTimer: (Int) -> Unit,
     onClearSleepTimer: () -> Unit,
+    onlineTrack: Boolean = false,
+    onSaveOnlineTrack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showCalibration by rememberSaveable(track?.id) { mutableStateOf(false) }
@@ -491,15 +537,9 @@ private fun ImmersiveLyricsScreen(
             .fillMaxSize()
             .blockPlayerTouches()
     ) {
-        if (isLandscape) {
-            FluidBackdrop(
-                accent = accent,
-                isPlaying = player.isPlaying,
-                effectsEnabled = audioReactiveOn
-            )
-        } else {
-            LyricsBackdrop(accent = accent)
-        }
+        // The lyric stage is intentionally transparent. Its parent already
+        // owns the single full-screen dream backdrop; drawing another panel
+        // here was what produced the dark rectangle behind the floating lines.
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -518,7 +558,9 @@ private fun ImmersiveLyricsScreen(
                 onRequestLyrics = onRequestLyrics,
                 onToggleAudioReactive = onToggleAudioReactive,
                 onToggleOrientation = onToggleOrientation,
-                onMenuOpened = onMenuOpened,
+                // The landscape lyric page deliberately has no scene wave when
+                // opening the menu; the glass panel itself is the transition.
+                onMenuOpened = if (isLandscape) ({}) else onMenuOpened,
                 desktopLyricsEnabled = desktopLyricsEnabled,
                 onToggleDesktopLyrics = onToggleDesktopLyrics,
                 fadeInMs = fadeInMs,
@@ -530,7 +572,9 @@ private fun ImmersiveLyricsScreen(
                 onOpenLyricCalibration = { showCalibration = true },
                 sleepTimerRemainingMs = sleepTimerRemainingMs,
                 onSetSleepTimer = onSetSleepTimer,
-                onClearSleepTimer = onClearSleepTimer
+                onClearSleepTimer = onClearSleepTimer,
+                onlineTrack = onlineTrack,
+                onSaveOnlineTrack = onSaveOnlineTrack
             )
             if (isLandscape) {
                 BoxWithConstraints(
@@ -581,6 +625,8 @@ private fun ImmersiveLyricsScreen(
                                     isLandscape = true,
                                     offsetMs = lyricOffsetMs,
                                     translationMode = translationMode,
+                                    lyricMotion = LyricMotionStyle.FLOAT,
+                                    desktopLyricsConfig = desktopLyricsConfig,
                                     onSeek = onSeek,
                                     onImportLyrics = onRequestLyrics,
                                     leftAligned = true,
@@ -610,6 +656,8 @@ private fun ImmersiveLyricsScreen(
                         isLandscape = false,
                         offsetMs = lyricOffsetMs,
                         translationMode = translationMode,
+                        lyricMotion = LyricMotionStyle.FLOAT,
+                        desktopLyricsConfig = desktopLyricsConfig,
                         onSeek = onSeek,
                         onImportLyrics = onRequestLyrics,
                         modifier = Modifier.fillMaxSize()
@@ -972,14 +1020,371 @@ private fun CalibrationPill(
 }
 
 @Composable
+private fun MinimalCover(
+    track: Track?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 20.dp
+) {
+    val corner = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(
+                elevation = 24.dp,
+                shape = corner,
+                ambientColor = Color.Black.copy(alpha = 0.50f),
+                spotColor = Color.Black.copy(alpha = 0.55f)
+            )
+            .clip(corner)
+            .border(1.dp, Color.White.copy(alpha = 0.10f), corner)
+    ) {
+        CoverArt(
+            artworkFile = track?.artworkFile,
+            seed = track?.id ?: "catmusic",
+            cornerRadius = cornerRadius,
+            showBorder = false,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.03f),
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.08f)
+                        )
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+private fun MinimalTrackMeta(
+    track: Track?,
+    modifier: Modifier = Modifier,
+    centered: Boolean = true
+) {
+    val alignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+    val textAlign = if (centered) TextAlign.Center else TextAlign.Start
+    Column(modifier, horizontalAlignment = alignment) {
+        Text(
+            text = track?.title?.takeIf { it.isNotBlank() } ?: "未在播放",
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp
+            ),
+            color = CatCream,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = listOfNotNull(
+                track?.artist?.takeIf { it.isNotBlank() },
+                track?.album?.takeIf { it.isNotBlank() }
+            ).joinToString("  —  ").ifBlank { "选择一首歌开始" },
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+            color = Color.White.copy(alpha = 0.55f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign
+        )
+    }
+}
+
+@Composable
+private fun MinimalSeekRow(
+    player: PlayerUiSnapshot,
+    durationMs: Long,
+    accent: Color,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var dragFraction by remember(player.currentMediaId) { mutableStateOf<Float?>(null) }
+    val playbackFraction = if (durationMs > 0L) {
+        (player.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val shownFraction = dragFraction ?: playbackFraction
+    val shownPositionMs = if (dragFraction != null && durationMs > 0L) {
+        (shownFraction * durationMs).toLong()
+    } else {
+        player.positionMs
+    }
+    Column(modifier) {
+        ThinSeekBar(
+            fraction = shownFraction,
+            accent = accent,
+            isScrubbing = dragFraction != null,
+            onScrub = { dragFraction = it },
+            onFinishScrub = {
+                dragFraction?.let { fraction ->
+                    if (durationMs > 0L) onSeek((fraction * durationMs).toLong())
+                }
+                dragFraction = null
+            },
+            onCancelScrub = { dragFraction = null },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp),
+            minimal = true
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatClock(shownPositionMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = Color.White.copy(alpha = 0.45f)
+            )
+            Text(
+                text = if (durationMs > 0L) formatSongDuration(durationMs) else "--:--",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = Color.White.copy(alpha = 0.45f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MinimalPlaybackControls(
+    player: PlayerUiSnapshot,
+    accent: Color,
+    compact: Boolean,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleLyrics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val container = if (compact) 38.dp else 42.dp
+    val icon = if (compact) 18.dp else 20.dp
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ControlIcon(
+            iconRes = R.drawable.ic_shuffle,
+            description = "随机播放",
+            accent = accent,
+            iconSize = icon,
+            containerSize = container,
+            active = player.shuffleEnabled,
+            onClick = onToggleShuffle
+        )
+        ControlIcon(
+            iconRes = R.drawable.ic_skip_previous,
+            description = "上一首",
+            accent = accent,
+            iconSize = if (compact) 22.dp else 24.dp,
+            containerSize = container,
+            enabled = player.hasPrevious || player.positionMs > 4_000L,
+            onClick = onPrevious
+        )
+        PlayPauseButton(
+            isPlaying = player.isPlaying,
+            accent = accent,
+            compact = compact,
+            onClick = onToggle
+        )
+        ControlIcon(
+            iconRes = R.drawable.ic_skip_next,
+            description = "下一首",
+            accent = accent,
+            iconSize = if (compact) 22.dp else 24.dp,
+            containerSize = container,
+            enabled = player.hasNext,
+            onClick = onNext
+        )
+        RepeatIcon(
+            repeatMode = player.repeatMode,
+            accent = accent,
+            iconSize = icon,
+            containerSize = container,
+            onClick = onCycleRepeat
+        )
+        ControlIcon(
+            iconRes = R.drawable.ic_lyrics,
+            description = "歌词",
+            accent = accent,
+            iconSize = icon,
+            containerSize = container,
+            onClick = onToggleLyrics
+        )
+    }
+}
+
+@Composable
+private fun MinimalPlayerPage(
+    track: Track?,
+    player: PlayerUiSnapshot,
+    accent: Color,
+    durationMs: Long,
+    translationMode: LyricTranslationMode,
+    onSeek: (Long) -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleLyrics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val coverSize = minOf(maxWidth * 0.27f, maxHeight * 0.42f)
+            .coerceAtLeast(110.dp)
+        val lyricLines = when {
+            maxHeight < 300.dp -> 4
+            maxHeight < 380.dp -> 5
+            maxHeight < 460.dp -> 6
+            else -> 7
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 34.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(0.9f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                MinimalCover(track = track, size = coverSize)
+                Spacer(Modifier.height(14.dp))
+                MinimalTrackMeta(
+                    track = track,
+                    modifier = Modifier.fillMaxWidth(0.92f)
+                )
+                Spacer(Modifier.height(12.dp))
+                MinimalSeekRow(
+                    player = player,
+                    durationMs = durationMs,
+                    accent = accent,
+                    onSeek = onSeek,
+                    modifier = Modifier.fillMaxWidth(0.86f)
+                )
+                Spacer(Modifier.height(2.dp))
+                MinimalPlaybackControls(
+                    player = player,
+                    accent = accent,
+                    compact = true,
+                    onToggle = onToggle,
+                    onNext = onNext,
+                    onPrevious = onPrevious,
+                    onToggleShuffle = onToggleShuffle,
+                    onCycleRepeat = onCycleRepeat,
+                    onToggleLyrics = onToggleLyrics,
+                    modifier = Modifier.fillMaxWidth(0.92f)
+                )
+            }
+            Spacer(Modifier.width(38.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1.1f)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (track?.lyricsFile.isNullOrBlank()) {
+                    Text(
+                        text = "暂无歌词",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.30f)
+                    )
+                } else {
+                    LandscapeLyricPreview(
+                        track = track,
+                        positionMs = player.positionMs,
+                        durationMs = durationMs,
+                        translationMode = translationMode,
+                        motion = LyricMotionStyle.FLOAT,
+                        maxLines = lyricLines,
+                        dense = false,
+                        accent = accent,
+                        onSeek = onSeek,
+                        modifier = Modifier.fillMaxWidth(),
+                        roomy = true
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimalPortraitPage(
+    track: Track?,
+    player: PlayerUiSnapshot,
+    accent: Color,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleLyrics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val coverSize = minOf(maxWidth * 0.78f, maxHeight * 0.55f)
+            .coerceAtLeast(140.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 26.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            MinimalCover(track = track, size = coverSize)
+            Spacer(Modifier.height(20.dp))
+            MinimalTrackMeta(track = track, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(18.dp))
+            MinimalSeekRow(
+                player = player,
+                durationMs = durationMs,
+                accent = accent,
+                onSeek = onSeek,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(4.dp))
+            MinimalPlaybackControls(
+                player = player,
+                accent = accent,
+                compact = false,
+                onToggle = onToggle,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onToggleShuffle = onToggleShuffle,
+                onCycleRepeat = onCycleRepeat,
+                onToggleLyrics = onToggleLyrics,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
 private fun PortraitPlayerBody(
     track: Track?,
     player: PlayerUiSnapshot,
     accent: Color,
     formatLabel: String,
     effectsEnabled: Boolean,
+    entry: MainEnterAnimation? = null,
     modifier: Modifier = Modifier
 ) {
+    val coverPhase = entry?.cover()
     BoxWithConstraints(modifier.fillMaxSize()) {
         val coverSide = minOf(maxWidth * 0.96f, maxHeight * 0.74f)
         Column(
@@ -993,7 +1398,15 @@ private fun PortraitPlayerBody(
                 accent = accent,
                 isPlaying = player.isPlaying,
                 effectsEnabled = effectsEnabled,
-                modifier = Modifier.size(coverSide)
+                modifier = Modifier
+                    .size(coverSide)
+                    .then(
+                        if (coverPhase == null) {
+                            Modifier
+                        } else {
+                            Modifier.mainEnter(coverPhase).mainEnterBlur(coverPhase)
+                        }
+                    )
             )
             Spacer(Modifier.height(10.dp))
             TrackMeta(
@@ -1002,6 +1415,7 @@ private fun PortraitPlayerBody(
                 accent = accent,
                 centered = true,
                 compact = false,
+                entry = entry,
                 modifier = Modifier.padding(horizontal = 30.dp)
             )
             Spacer(Modifier.height(8.dp))
@@ -1019,8 +1433,11 @@ private fun LandscapePlayerBody(
     translationMode: LyricTranslationMode,
     effectsEnabled: Boolean,
     onSeek: (Long) -> Unit,
+    entry: MainEnterAnimation? = null,
     modifier: Modifier = Modifier
 ) {
+    val coverPhase = entry?.cover()
+    val lyricPhase = entry?.chrome(2)
     BoxWithConstraints(modifier.fillMaxSize()) {
         val dense = maxHeight < 245.dp
         val titleSize = when {
@@ -1048,7 +1465,8 @@ private fun LandscapePlayerBody(
                     formatLabel = formatLabel,
                     accent = accent,
                     titleSize = titleSize,
-                    dense = dense
+                    dense = dense,
+                    entry = entry
                 )
                 Spacer(Modifier.height(if (dense) 8.dp else 12.dp))
                 LandscapeLyricPreview(
@@ -1056,11 +1474,20 @@ private fun LandscapePlayerBody(
                     positionMs = player.positionMs,
                     durationMs = durationMs,
                     translationMode = translationMode,
+                    motion = LyricMotionStyle.FLOAT,
                     maxLines = if (dense) 3 else 4,
                     dense = dense,
                     accent = accent,
                     onSeek = onSeek,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (lyricPhase == null) {
+                                Modifier
+                            } else {
+                                Modifier.mainEnter(lyricPhase)
+                            }
+                        )
                 )
             }
             LandscapeCover(
@@ -1068,7 +1495,15 @@ private fun LandscapePlayerBody(
                 accent = accent,
                 isPlaying = player.isPlaying,
                 effectsEnabled = effectsEnabled,
-                modifier = Modifier.size(coverSize)
+                modifier = Modifier
+                    .size(coverSize)
+                    .then(
+                        if (coverPhase == null) {
+                            Modifier
+                        } else {
+                            Modifier.mainEnter(coverPhase).mainEnterBlur(coverPhase)
+                        }
+                    )
             )
         }
     }
@@ -1080,7 +1515,8 @@ private fun LandscapeTrackHeading(
     formatLabel: String,
     accent: Color,
     titleSize: androidx.compose.ui.unit.TextUnit,
-    dense: Boolean
+    dense: Boolean,
+    entry: MainEnterAnimation? = null
 ) {
     val album = track?.album?.takeIf { it.isNotBlank() && it != "未知专辑" }
     val overline = buildString {
@@ -1095,6 +1531,9 @@ private fun LandscapeTrackHeading(
         offset = Offset(0f, 2f),
         blurRadius = 16f
     )
+    val overlinePhase = entry?.text(2)
+    val titlePhase = entry?.text(0, isTitle = true)
+    val artistPhase = entry?.text(1)
     Column(Modifier.fillMaxWidth()) {
         Text(
             text = overline.uppercase(),
@@ -1105,7 +1544,12 @@ private fun LandscapeTrackHeading(
             ),
             color = accent.copy(alpha = 0.80f),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (overlinePhase == null) {
+                Modifier
+            } else {
+                Modifier.mainEnter(overlinePhase)
+            }
         )
         Spacer(Modifier.height(if (dense) 4.dp else 6.dp))
         Text(
@@ -1119,7 +1563,12 @@ private fun LandscapeTrackHeading(
             ),
             color = CatCream.copy(alpha = 0.97f),
             maxLines = if (dense) 1 else 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (titlePhase == null) {
+                Modifier
+            } else {
+                Modifier.mainEnter(titlePhase).mainEnterBlur(titlePhase)
+            }
         )
         Spacer(Modifier.height(5.dp))
         Text(
@@ -1131,13 +1580,25 @@ private fun LandscapeTrackHeading(
             ),
             color = Color.White.copy(alpha = 0.50f),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (artistPhase == null) {
+                Modifier
+            } else {
+                Modifier.mainEnter(artistPhase)
+            }
         )
         Spacer(Modifier.height(if (dense) 6.dp else 9.dp))
         Box(
             Modifier
                 .width(if (dense) 26.dp else 34.dp)
                 .height(1.dp)
+                .then(
+                    if (overlinePhase == null) {
+                        Modifier
+                    } else {
+                        Modifier.mainEnter(overlinePhase)
+                    }
+                )
                 .background(
                     Brush.horizontalGradient(
                         listOf(accent.copy(alpha = 0.72f), Color.Transparent)
@@ -1158,11 +1619,13 @@ private fun LandscapeLyricPreview(
     positionMs: Long,
     durationMs: Long,
     translationMode: LyricTranslationMode,
+    motion: LyricMotionStyle,
     maxLines: Int,
     dense: Boolean,
     accent: Color,
     onSeek: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    roomy: Boolean = false
 ) {
     val context = LocalContext.current
     val parsed by produceState<ParsedLyrics?>(
@@ -1237,7 +1700,13 @@ private fun LandscapeLyricPreview(
 
     val seekModifier = if (lyrics.hasTiming) {
         Modifier.pointerInput(lyrics, dense) {
-            val lineStep = (if (dense) 30.dp else 36.dp).toPx().coerceAtLeast(1f)
+            val lineStep = (
+                when {
+                    roomy -> 44.dp
+                    dense -> 30.dp
+                    else -> 36.dp
+                }
+                ).toPx().coerceAtLeast(1f)
             val tapSlop = viewConfiguration.touchSlop.coerceAtLeast(6f)
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1305,30 +1774,84 @@ private fun LandscapeLyricPreview(
     }
 
     val highlighted = selectedIndex ?: (if (active < 0) 0 else active)
-    val anchor = highlighted.coerceIn(0, maxIndex)
-    val count = minOf(maxLines, lyrics.lines.size)
-    val start = (anchor - (count - 1) / 2)
-        .coerceIn(0, (lyrics.lines.size - count).coerceAtLeast(0))
-    val activeSize = if (dense) 17.5.sp else 20.sp
-    val idleSize = if (dense) 12.sp else 13.5.sp
+    val frameIndex = highlighted.coerceIn(0, maxIndex)
+    val count = minOf(maxLines, lyrics.lines.size).coerceAtLeast(1)
+    val slot = when {
+        roomy -> 44.dp
+        dense -> 30.dp
+        else -> 34.dp
+    }
+    val viewportHeight = slot * count
+    val activeSize = when {
+        roomy -> 21.sp
+        dense -> 17.5.sp
+        else -> 20.sp
+    }
+    val idleSize = when {
+        roomy -> 14.5.sp
+        dense -> 12.sp
+        else -> 13.5.sp
+    }
     val glow = Shadow(
-        color = Color.White.copy(alpha = 0.32f),
+        color = Color.White.copy(alpha = 0.30f),
         offset = Offset.Zero,
-        blurRadius = 24f
+        blurRadius = 18f
     )
     val selectedLine = selectedIndex?.let { lyrics.lines.getOrNull(it) }
     val selectedTimeMs = selectedLine?.let { line ->
         val raw = (line.timeMs + offsetMs).coerceAtLeast(0L)
         if (durationMs > 0L) raw.coerceAtMost(durationMs) else raw
     }
+    // A continuous single rail replaces the old two-window cross-fade. The
+    // anchor moves between lyric indices; each row is only translated on the
+    // draw layer, so scrolling does not trigger a layout pass per frame.
+    val anchor = remember(track?.id, translationMode, lyrics) {
+        Animatable(frameIndex.toFloat())
+    }
+    LaunchedEffect(frameIndex, isDragging, lyrics) {
+        val target = frameIndex.toFloat()
+        val delta = target - anchor.value
+        when {
+            abs(delta) > 4f -> anchor.snapTo(target)
+            isDragging -> anchor.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = 90,
+                    easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+                )
+            )
+
+            else -> anchor.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = 520,
+                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                )
+            )
+        }
+    }
+    val floatPhase = rememberLyricFloatPhase(motion == LyricMotionStyle.FLOAT)
+    val density = LocalDensity.current
+    val slotPx = with(density) { slot.toPx() }
+    val viewportPx = with(density) { viewportHeight.toPx() }
+    val floatAmplitudePx = with(density) {
+        (if (dense) 2.5.dp else 3.dp).toPx()
+    }
+    val radius = count + 2
+    val first = (frameIndex - radius).coerceAtLeast(0)
+    val last = (frameIndex + radius).coerceAtMost(maxIndex)
 
     Box(modifier.then(seekModifier)) {
         Column(Modifier.fillMaxWidth()) {
             if (selectedIndex != null && selectedTimeMs != null) {
+                val hudShape = RoundedCornerShape(50)
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (dense) 21.dp else 24.dp),
+                        .padding(top = 1.dp, bottom = 2.dp)
+                        .clip(hudShape)
+                        .background(Color.Black.copy(alpha = 0.24f))
+                        .border(1.dp, Color.White.copy(alpha = 0.07f), hudShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -1340,7 +1863,7 @@ private fun LandscapeLyricPreview(
                         ),
                         color = accent
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (isDragging) {
                             "上滑快进 · 下滑回退"
@@ -1354,8 +1877,8 @@ private fun LandscapeLyricPreview(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.weight(1f))
                     if (!isDragging) {
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = "3 秒后返回",
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -1367,47 +1890,144 @@ private fun LandscapeLyricPreview(
                     }
                 }
             }
-            for (index in start until start + count) {
-                val line = lyrics.lines[index]
-                val isActive = index == highlighted
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(viewportHeight)
+                    .clipToBounds()
+            ) {
+                for (index in first..last) {
+                    val line = lyrics.lines[index]
+                    key(index) {
+                        LandscapeLyricRailRow(
+                            line = line,
+                            isActive = index == frameIndex,
+                            distance = abs(index - frameIndex),
+                            dense = dense,
+                            motion = motion,
+                            activeSize = activeSize,
+                            idleSize = idleSize,
+                            glow = glow,
+                            accent = accent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(slot)
+                                .graphicsLayer {
+                                    var top = (viewportPx - slotPx) / 2f +
+                                        (index - anchor.value) * slotPx
+                                    if (motion == LyricMotionStyle.FLOAT) {
+                                        val amplitude = if (index == frameIndex) {
+                                            floatAmplitudePx * 1.6f
+                                        } else {
+                                            floatAmplitudePx
+                                        }
+                                        top += sin(
+                                            floatPhase.value + index * 0.85f
+                                        ) * amplitude
+                                    }
+                                    translationY = top
+                                }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LandscapeLyricRailRow(
+    line: com.catmusic.app.util.LyricLine,
+    isActive: Boolean,
+    distance: Int,
+    dense: Boolean,
+    motion: LyricMotionStyle,
+    activeSize: TextUnit,
+    idleSize: TextUnit,
+    glow: Shadow,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val baseAlpha = when (distance) {
+        0 -> 1f
+        1 -> 0.42f
+        else -> 0.26f
+    }
+    val color by animateColorAsState(
+        targetValue = if (isActive) {
+            Color(0xFFFFFBF6)
+        } else {
+            Color.White.copy(alpha = baseAlpha)
+        },
+        animationSpec = tween(360),
+        label = "landscapeRailColor"
+    )
+    val mainStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = if (isActive) activeSize else idleSize,
+        lineHeight = if (isActive) {
+            (activeSize.value * 1.24f).sp
+        } else {
+            (idleSize.value * 1.30f).sp
+        },
+        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+        letterSpacing = 0.2.sp,
+        shadow = if (isActive) glow else null
+    )
+    val echoStyle = mainStyle.copy(shadow = null)
+    val tilt = when {
+        motion != LyricMotionStyle.TILT -> 0f
+        isActive -> -3.5f
+        else -> -1.0f
+    }
+
+    Box(
+        modifier = modifier
+            .padding(vertical = if (dense) 0.dp else 1.dp)
+            .graphicsLayer {
+                rotationZ = tilt
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(Modifier.fillMaxWidth()) {
+            if (isActive && motion == LyricMotionStyle.ECHO) {
                 Text(
                     text = line.text,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = if (isActive) activeSize else idleSize,
-                        lineHeight = if (isActive) {
-                            (activeSize.value * 1.24f).sp
-                        } else {
-                            (idleSize.value * 1.30f).sp
-                        },
-                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                        letterSpacing = 0.2.sp,
-                        shadow = if (isActive) glow else null
-                    ),
-                    color = if (isActive) {
-                        Color(0xFFFFFBF6)
-                    } else {
-                        Color.White.copy(alpha = if (index < highlighted) 0.26f else 0.40f)
-                    },
+                    style = echoStyle,
+                    color = accent.copy(alpha = 0.20f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            translationY = -2.5.dp.toPx()
+                            scaleX = 1.012f
+                            scaleY = 1.012f
+                        }
                 )
-                if (isActive && !line.translation.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = line.translation.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = if (dense) 10.sp else 11.sp,
-                            lineHeight = if (dense) 13.sp else 14.sp
-                        ),
-                        color = Color.White.copy(alpha = 0.56f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(Modifier.height(if (isActive) 5.dp else 4.dp))
+                Text(
+                    text = line.text,
+                    style = echoStyle,
+                    color = Color.White.copy(alpha = 0.09f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            translationY = 2.5.dp.toPx()
+                            scaleX = 0.995f
+                            scaleY = 0.995f
+                        }
+                )
             }
+            Text(
+                text = line.text,
+                style = mainStyle,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -1449,11 +2069,10 @@ private fun LandscapeCover(
                 .shadow(
                     elevation = 28.dp,
                     shape = corner,
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black
+                    ambientColor = Color.Black.copy(alpha = 0.55f),
+                    spotColor = Color.Black.copy(alpha = 0.55f)
                 )
                 .clip(corner)
-                .background(Color(0xFF0A0B0D))
                 .border(1.dp, Color.White.copy(alpha = 0.14f), corner)
                 .graphicsLayer {
                     val audio = if (isPlaying && effectsEnabled) {
@@ -1483,7 +2102,7 @@ private fun LandscapeCover(
                             listOf(
                                 Color.White.copy(alpha = 0.045f),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.18f)
+                                Color.Black.copy(alpha = 0.10f)
                             )
                         )
                     )
@@ -1829,7 +2448,9 @@ private fun PlayerTopBar(
     onOpenLyricCalibration: (() -> Unit)? = null,
     sleepTimerRemainingMs: Long = 0L,
     onSetSleepTimer: (Int) -> Unit = {},
-    onClearSleepTimer: () -> Unit = {}
+    onClearSleepTimer: () -> Unit = {},
+    onlineTrack: Boolean = false,
+    onSaveOnlineTrack: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var showSleepDialog by rememberSaveable { mutableStateOf(false) }
@@ -1901,12 +2522,24 @@ private fun PlayerTopBar(
                 revealBackdrop = true,
                 modifier = Modifier.widthIn(min = 232.dp)
             ) {
+                if (onlineTrack) {
+                    DropdownMenuItem(
+                        text = { PlayerMenuLabel("保存到音乐馆") },
+                        leadingIcon = {
+                            PlayerMenuIcon(R.drawable.ic_arrow_down)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onSaveOnlineTrack()
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { PlayerMenuLabel("更换专辑封面") },
                     leadingIcon = {
                         PlayerMenuIcon(R.drawable.ic_image)
                     },
-                    enabled = track != null,
+                    enabled = track != null && !onlineTrack,
                     onClick = {
                         menuExpanded = false
                         onRequestArtwork()
@@ -1932,7 +2565,7 @@ private fun PlayerTopBar(
                     leadingIcon = {
                         PlayerMenuIcon(R.drawable.ic_lyrics)
                     },
-                    enabled = track != null,
+                    enabled = track != null && !onlineTrack,
                     onClick = {
                         menuExpanded = false
                         onRequestLyrics()
@@ -2520,6 +3153,7 @@ private fun TrackMeta(
     accent: Color,
     centered: Boolean,
     compact: Boolean,
+    entry: MainEnterAnimation? = null,
     modifier: Modifier = Modifier
 ) {
     val album = track?.album?.takeIf { it.isNotBlank() && it != "未知专辑" }
@@ -2537,6 +3171,9 @@ private fun TrackMeta(
         offset = Offset(0f, 2f),
         blurRadius = 18f
     )
+    val overlinePhase = entry?.text(2)
+    val titlePhase = entry?.text(0, isTitle = true)
+    val artistPhase = entry?.text(1)
 
     Column(
         modifier = modifier,
@@ -2553,7 +3190,15 @@ private fun TrackMeta(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (overlinePhase == null) {
+                        Modifier
+                    } else {
+                        Modifier.mainEnter(overlinePhase)
+                    }
+                )
         )
         Spacer(Modifier.height(7.dp))
         Text(
@@ -2569,7 +3214,15 @@ private fun TrackMeta(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (titlePhase == null) {
+                        Modifier
+                    } else {
+                        Modifier.mainEnter(titlePhase).mainEnterBlur(titlePhase)
+                    }
+                )
         )
         Spacer(Modifier.height(6.dp))
         Text(
@@ -2582,7 +3235,15 @@ private fun TrackMeta(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (artistPhase == null) {
+                        Modifier
+                    } else {
+                        Modifier.mainEnter(artistPhase)
+                    }
+                )
         )
     }
 }
@@ -2597,6 +3258,7 @@ private fun PlayerDock(
     showLyrics: Boolean,
     audioReactiveOn: Boolean,
     desktopLyricsEnabled: Boolean,
+    entry: MainEnterAnimation? = null,
     onToggleLyrics: () -> Unit,
     onToggleDesktopLyrics: () -> Unit,
     onToggleAudioReactive: () -> Unit,
@@ -2621,11 +3283,16 @@ private fun PlayerDock(
         player.positionMs
     }
     val shape = RoundedCornerShape(if (isLandscape) 25.dp else 28.dp)
+    val dockPhase = entry?.background()
 
     LiquidGlassSurface(
-        modifier = modifier,
+        modifier = modifier.then(
+            if (dockPhase == null) Modifier else Modifier.mainEnter(dockPhase)
+        ),
         shape = shape,
-        tint = Color(0x220B0B11),
+        // Let the dock pick up the sleeve colour instead of reading as a grey
+        // slab. The QWEA0 lens itself samples the full-screen native backdrop.
+        tint = accent.copy(alpha = 0.055f),
         borderColors = listOf(
             Color.White.copy(alpha = 0.24f),
             GlassBorder,
@@ -2652,6 +3319,7 @@ private fun PlayerDock(
                         audioReactiveOn = audioReactiveOn,
                         desktopLyricsEnabled = desktopLyricsEnabled,
                         accent = accent,
+                        entry = entry,
                         shownPositionMs = shownPositionMs,
                         durationMs = durationMs,
                         shownFraction = shownFraction,
@@ -2676,6 +3344,7 @@ private fun PlayerDock(
                         player = player,
                         accent = accent,
                         compact = true,
+                        entry = entry,
                         onToggle = onToggle,
                         onNext = onNext,
                         onPrevious = onPrevious,
@@ -2692,6 +3361,7 @@ private fun PlayerDock(
                 audioReactiveOn = audioReactiveOn,
                 desktopLyricsEnabled = desktopLyricsEnabled,
                 accent = accent,
+                entry = entry,
                 shownPositionMs = shownPositionMs,
                 durationMs = durationMs,
                 shownFraction = shownFraction,
@@ -2718,6 +3388,7 @@ private fun PlayerDock(
                 player = player,
                 accent = accent,
                 compact = false,
+                entry = entry,
                 onToggle = onToggle,
                 onNext = onNext,
                 onPrevious = onPrevious,
@@ -2736,6 +3407,7 @@ private fun DockSeekRow(
     audioReactiveOn: Boolean,
     desktopLyricsEnabled: Boolean,
     accent: Color,
+    entry: MainEnterAnimation? = null,
     shownPositionMs: Long,
     durationMs: Long,
     shownFraction: Float,
@@ -2748,8 +3420,11 @@ private fun DockSeekRow(
     onCancelScrub: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val seekPhase = entry?.seekControl()
     Row(
-        modifier = modifier,
+        modifier = modifier.then(
+            if (seekPhase == null) Modifier else Modifier.mainEnter(seekPhase)
+        ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         DockAction(
@@ -2981,6 +3656,7 @@ private fun PlaybackControls(
     player: PlayerUiSnapshot,
     accent: Color,
     compact: Boolean,
+    entry: MainEnterAnimation? = null,
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -2988,6 +3664,11 @@ private fun PlaybackControls(
     onCycleRepeat: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val playPhase = entry?.control(0)
+    val previousPhase = entry?.control(1)
+    val nextPhase = entry?.control(2)
+    val shufflePhase = entry?.control(3)
+    val repeatPhase = entry?.control(4)
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
@@ -2997,46 +3678,70 @@ private fun PlaybackControls(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ControlIcon(
-                iconRes = R.drawable.ic_shuffle,
-                description = "随机播放",
-                active = player.shuffleEnabled,
-                accent = accent,
-                iconSize = if (compact) 18.dp else 20.dp,
-                containerSize = if (compact) 38.dp else 42.dp,
-                onClick = onToggleShuffle
-            )
-            ControlIcon(
-                iconRes = R.drawable.ic_skip_previous,
-                description = "上一首",
-                accent = accent,
-                iconSize = if (compact) 22.dp else 24.dp,
-                containerSize = if (compact) 38.dp else 42.dp,
-                enabled = player.hasPrevious || player.positionMs > 4_000L,
-                onClick = onPrevious
-            )
-            PlayPauseButton(
-                isPlaying = player.isPlaying,
-                accent = accent,
-                compact = compact,
-                onClick = onToggle
-            )
-            ControlIcon(
-                iconRes = R.drawable.ic_skip_next,
-                description = "下一首",
-                accent = accent,
-                iconSize = if (compact) 22.dp else 24.dp,
-                containerSize = if (compact) 38.dp else 42.dp,
-                enabled = player.hasNext,
-                onClick = onNext
-            )
-            RepeatIcon(
-                repeatMode = player.repeatMode,
-                accent = accent,
-                iconSize = if (compact) 18.dp else 20.dp,
-                containerSize = if (compact) 38.dp else 42.dp,
-                onClick = onCycleRepeat
-            )
+            EnterPhaseBox(shufflePhase) {
+                ControlIcon(
+                    iconRes = R.drawable.ic_shuffle,
+                    description = "随机播放",
+                    active = player.shuffleEnabled,
+                    accent = accent,
+                    iconSize = if (compact) 18.dp else 20.dp,
+                    containerSize = if (compact) 38.dp else 42.dp,
+                    onClick = onToggleShuffle
+                )
+            }
+            EnterPhaseBox(previousPhase) {
+                ControlIcon(
+                    iconRes = R.drawable.ic_skip_previous,
+                    description = "上一首",
+                    accent = accent,
+                    iconSize = if (compact) 22.dp else 24.dp,
+                    containerSize = if (compact) 38.dp else 42.dp,
+                    enabled = player.hasPrevious || player.positionMs > 4_000L,
+                    onClick = onPrevious
+                )
+            }
+            EnterPhaseBox(playPhase) {
+                PlayPauseButton(
+                    isPlaying = player.isPlaying,
+                    accent = accent,
+                    compact = compact,
+                    onClick = onToggle
+                )
+            }
+            EnterPhaseBox(nextPhase) {
+                ControlIcon(
+                    iconRes = R.drawable.ic_skip_next,
+                    description = "下一首",
+                    accent = accent,
+                    iconSize = if (compact) 22.dp else 24.dp,
+                    containerSize = if (compact) 38.dp else 42.dp,
+                    enabled = player.hasNext,
+                    onClick = onNext
+                )
+            }
+            EnterPhaseBox(repeatPhase) {
+                RepeatIcon(
+                    repeatMode = player.repeatMode,
+                    accent = accent,
+                    iconSize = if (compact) 18.dp else 20.dp,
+                    containerSize = if (compact) 38.dp else 42.dp,
+                    onClick = onCycleRepeat
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnterPhaseBox(
+    phase: MainEnterPhase?,
+    content: @Composable () -> Unit
+) {
+    if (phase == null) {
+        content()
+    } else {
+        Box(Modifier.mainEnter(phase)) {
+            content()
         }
     }
 }
@@ -3165,6 +3870,105 @@ private fun rememberArtworkAccent(track: Track?, fallback: Color): Color {
 }
 
 /**
+ * Reads the most chromatic cluster of the sleeve for the full-screen light
+ * field. A weighted average of every pixel is perfect for small UI accents,
+ * but a mostly greyscale cover with one saturated mark would average down to
+ * a grey-lavender wash. This pass isolates the most saturated pixels first,
+ * so the dream background keeps the sleeve's actual red/teal/amber identity.
+ */
+@Composable
+private fun rememberArtworkDreamAccent(track: Track?, fallback: Color): Color {
+    val context = LocalContext.current
+    val artworkFile = track?.artworkFile
+    val extracted by produceState(
+        initialValue = fallback,
+        key1 = artworkFile,
+        key2 = fallback
+    ) {
+        if (artworkFile.isNullOrBlank()) {
+            value = fallback
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                extractArtworkDreamAccent(File(context.filesDir, "artwork/$artworkFile"))
+            }.getOrNull() ?: fallback
+        }
+    }
+    return extracted
+}
+
+private fun extractArtworkDreamAccent(file: File): Color? {
+    if (!file.exists()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= 56 &&
+        bounds.outHeight / (sample * 2) >= 56
+    ) {
+        sample *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    val bitmap = BitmapFactory.decodeFile(file.path, options) ?: return null
+    return try {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+
+        var maxSaturation = 0f
+        pixels.forEach { pixel ->
+            if (AndroidColor.alpha(pixel) < 128) return@forEach
+            val r = AndroidColor.red(pixel)
+            val g = AndroidColor.green(pixel)
+            val b = AndroidColor.blue(pixel)
+            val max = maxOf(r, g, b)
+            val min = minOf(r, g, b)
+            if (max <= 0 || max < 24) return@forEach
+            maxSaturation = maxOf(maxSaturation, (max - min) / max.toFloat())
+        }
+        // A genuinely monochrome sleeve has no colour cluster worth forcing.
+        if (maxSaturation < 0.22f) return null
+
+        val threshold = maxOf(0.22f, maxSaturation * 0.72f)
+        var red = 0.0
+        var green = 0.0
+        var blue = 0.0
+        var weight = 0.0
+        pixels.forEach { pixel ->
+            if (AndroidColor.alpha(pixel) < 128) return@forEach
+            val r = AndroidColor.red(pixel)
+            val g = AndroidColor.green(pixel)
+            val b = AndroidColor.blue(pixel)
+            val max = maxOf(r, g, b)
+            val min = minOf(r, g, b)
+            if (max <= 0) return@forEach
+            val value = max / 255f
+            val saturation = (max - min) / max.toFloat()
+            if (value < 0.08f || saturation < threshold) return@forEach
+            val pixelWeight = saturation * saturation * (0.35f + value)
+            red += r * pixelWeight
+            green += g * pixelWeight
+            blue += b * pixelWeight
+            weight += pixelWeight
+        }
+        if (weight <= 0.0) return null
+
+        val hsv = FloatArray(3)
+        AndroidColor.RGBToHSV(
+            (red / weight).roundToInt().coerceIn(0, 255),
+            (green / weight).roundToInt().coerceIn(0, 255),
+            (blue / weight).roundToInt().coerceIn(0, 255),
+            hsv
+        )
+        hsv[1] = hsv[1].coerceIn(0.34f, 0.56f)
+        hsv[2] = hsv[2].coerceIn(0.86f, 0.96f)
+        Color(AndroidColor.HSVToColor(hsv))
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+/**
  * Samples the cover at a small size and turns its most characteristic colors
  * into a soft, readable highlight. This keeps controls and the glow tied to
  * the artwork without shipping a full palette library.
@@ -3276,3 +4080,4 @@ private fun PlayPauseButton(
         }
     }
 }
+

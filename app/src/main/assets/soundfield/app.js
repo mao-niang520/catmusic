@@ -30,6 +30,9 @@
     effectName: byId("effect-name"),
     effectDescription: byId("effect-description"),
     effectOptions: Array.from(document.querySelectorAll("[data-effect]")),
+    motionName: byId("motion-name"),
+    motionDescription: byId("motion-description"),
+    motionOptions: Array.from(document.querySelectorAll("[data-motion]")),
     beatRange: byId("beat-range"),
     beatValue: byId("beat-value"),
     linesRange: byId("lines-range"),
@@ -100,7 +103,8 @@
     beat: "catmusic.soundfield.beat.v2",
     lines: "catmusic.soundfield.lyricLines.v2",
     gyroSensitivity: "catmusic.soundfield.gyroSensitivity.v2",
-    gyro: "catmusic.soundfield.gyro.v2"
+    gyro: "catmusic.soundfield.gyro.v2",
+    lyricMotion: "catmusic.soundfield.lyricMotion.v1"
   };
   const LEGACY = {
     beat: "catmusic.lyric.beat",
@@ -119,6 +123,30 @@
       label: "回声",
       hint: "单指拖动环绕回声波面，双指张合缩放；波动跟随低频，鼓点向外推出环状涟漪。上下拖动歌词预览跳转，轻点歌词跳转。",
       description: "多层透视光带组成一片声波水面。低频抬起波谷，节拍向外推开光圈，光带颜色同样取自封面。"
+    },
+    vinyl: {
+      label: "唱片",
+      hint: "千点唱片按封面取色，以恒定速度旋转，不跟随音乐起伏；上下拖动歌词预览跳转，轻点歌词跳转。",
+      description: "由整齐的同心圆周粒子组成的封面唱片：内圈标签、沟槽与外沿各自成环，颜色取自当前专辑封面。唱片只按固定速度旋转，不会被音量或鼓点改变。"
+    }
+  };
+
+  const MOTIONS = {
+    flow: {
+      label: "流光",
+      description: "连续滑动与柔光强调，不做额外漂浮。"
+    },
+    float: {
+      label: "飘浮",
+      description: "每句歌词按不同节奏轻轻上下漂浮，当前行浮动更明显。"
+    },
+    echo: {
+      label: "叠影",
+      description: "当前行叠加暖色与白色残影，形成文字 PV 般的层次。"
+    },
+    tilt: {
+      label: "斜切",
+      description: "歌词整体轻轻倾斜，当前行形成斜向字带。"
     }
   };
 
@@ -138,6 +166,9 @@
     menuOpen: false,
     calibrating: false,
     lineCount: clamp(Math.round(finite(readPreference(PREF.lines, LEGACY.lines, 7), 7)), 3, 10),
+    // Only the floating lyric treatment remains. The preference key is kept
+    // so old installs migrate cleanly.
+    lyricMotion: "float",
     beatIntensity: clamp(finite(readPreference(PREF.beat, LEGACY.beat, 65), 65), 0, 100),
     gyroSensitivity: clamp(
       finite(readPreference(PREF.gyroSensitivity, LEGACY.gyroSensitivity, 100), 100),
@@ -579,8 +610,9 @@
       dom.lyricSeekReturn.textContent = dragging ? "松手后点击" : "3 秒后返回";
     }
     showLyricSeekHud();
+    dom.lyricsTrack.classList.add("seeking");
     updateLineWindow();
-    scrollToActive(false);
+    scrollToActive(true);
   }
 
   function clearLyricSeekPreview(restore) {
@@ -591,6 +623,7 @@
     state.lyricSeekMoved = false;
     const hadPreview = state.lyricSeekIndex >= 0;
     state.lyricSeekIndex = -1;
+    dom.lyricsTrack.classList.remove("seeking");
     hideLyricSeekHud();
     if (restore !== false && hadPreview) updateActive(true);
   }
@@ -892,9 +925,31 @@
   }
 
   function setEffect(effect) {
-    const next = effect === "tide" ? "tide" : "orbit";
+    const next = EFFECTS[effect] ? effect : "orbit";
     if (field) field.setEffect(next);
     updateEffectCopy(next);
+  }
+
+  function updateMotionCopy(motion) {
+    const info = MOTIONS[motion] || MOTIONS.flow;
+    if (dom.motionName) dom.motionName.textContent = info.label;
+    if (dom.motionDescription) dom.motionDescription.textContent = info.description;
+    dom.motionOptions.forEach(button => {
+      button.setAttribute(
+        "aria-pressed",
+        button.dataset.motion === motion ? "true" : "false"
+      );
+    });
+  }
+
+  function applyLyricMotion(motion, notifyNative) {
+    const next = "float";
+    state.lyricMotion = next;
+    ["flow", "float", "echo", "tilt"].forEach(name => {
+      document.body.classList.toggle("motion-" + name, name === next);
+    });
+    writePreference(PREF.lyricMotion, next);
+    updateMotionCopy(next);
   }
 
   function ingestAudio(payload) {
@@ -1196,6 +1251,11 @@
     dom.effectOptions.forEach(button => {
       button.addEventListener("click", () => setEffect(button.dataset.effect));
     });
+    dom.motionOptions.forEach(button => {
+      button.addEventListener("click", () => {
+        applyLyricMotion(button.dataset.motion, true);
+      });
+    });
 
     dom.menuPanel.addEventListener("click", event => {
       const action = event.target.closest("[data-action]");
@@ -1311,7 +1371,8 @@
     updateOffsetLabels();
     updateCalibrationAvailability();
     updateEffectCopy(field ? field.getEffect() : "orbit");
-    if (params.get("effect") === "tide" && field) setEffect("tide");
+    if (params.get("effect") && field) setEffect(params.get("effect"));
+    applyLyricMotion("float", false);
   }
 
   function beginDemo() {
@@ -1422,6 +1483,9 @@
     updateActive(false);
     requestAnimationFrame(uiTick);
     beginDemo();
+    if (params.get("menu") === "1") {
+      window.setTimeout(() => setMenuOpen(true), 900);
+    }
 
     if (!window.CatMusicBridge) {
       state.nativeAvailable = false;
@@ -1499,6 +1563,7 @@
     },
     gyroState: payload => applyGyroState(payload),
     orientation: payload => onOrientation(payload),
+    lyricMotion: () => applyLyricMotion("float", false),
     back: () => {
       if (state.menuOpen) {
         closeMenu();
@@ -1512,6 +1577,7 @@
     },
     debugState: () => ({
       effect: field ? field.getEffect() : "orbit",
+      lyricMotion: state.lyricMotion,
       activeIndex: state.activeIndex,
       offsetMs: state.offsetMs,
       playing: state.playing,

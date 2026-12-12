@@ -150,11 +150,10 @@ fun CoverStage(
                     .shadow(
                         elevation = 26.dp,
                         shape = corner,
-                        ambientColor = Color.Black,
-                        spotColor = Color.Black
+                        ambientColor = Color.Black.copy(alpha = 0.55f),
+                        spotColor = Color.Black.copy(alpha = 0.55f)
                     )
                     .clip(corner)
-                    .background(Color(0xFF0A0B0D))
                     .border(1.dp, Color.White.copy(alpha = 0.12f), corner)
                     .graphicsLayer {
                         val audio = if (isPlaying && effectsEnabled) {

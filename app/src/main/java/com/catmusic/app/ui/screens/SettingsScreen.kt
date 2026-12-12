@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -62,10 +63,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.catmusic.app.BuildConfig
 import com.catmusic.app.R
 import com.catmusic.app.data.AudioVisualLevel
+import com.catmusic.app.data.DataMigration
 import com.catmusic.app.data.HomeBackgroundStyle
 import com.catmusic.app.data.ListeningStats
 import com.catmusic.app.data.LyricFrameRate
 import com.catmusic.app.data.LyricTranslationMode
+import com.catmusic.app.data.MigrationProgress
 import com.catmusic.app.data.QuickLink
 import com.catmusic.app.ui.components.AppLogo
 import com.catmusic.app.ui.components.GlassCard
@@ -108,19 +111,38 @@ fun SettingsScreen(
     onSelectLyricTranslationMode: (LyricTranslationMode) -> Unit,
     desktopLyricsEnabled: Boolean,
     onToggleDesktopLyrics: (Boolean) -> Unit,
+    desktopLyricsLocked: Boolean,
+    onSetDesktopLyricsLocked: (Boolean) -> Unit,
     onPickMixed: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onClearLibrary: () -> Unit,
     onResetStats: () -> Unit,
+    migrationProgress: MigrationProgress?,
+    onSaveMigration: (Uri) -> Unit,
+    onShareMigration: () -> Unit,
+    onImportMigration: (Uri) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val stats by statsFlow.collectAsStateWithLifecycle()
     val totalListeningMs = stats.totalMs
     var confirmAction by remember { mutableStateOf<ConfirmAction?>(null) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showLicenses by remember { mutableStateOf(false) }
     var showDonation by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val migrationBusy = migrationProgress != null
+
+    val saveMigrationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(DataMigration.MIME_TYPE)
+    ) { uri ->
+        if (uri != null) onSaveMigration(uri)
+    }
+    val importMigrationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) pendingImportUri = uri
+    }
     val overlayPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
@@ -250,7 +272,9 @@ fun SettingsScreen(
         item(key = "desktop-lyrics-card") {
             DesktopLyricsCard(
                 enabled = desktopLyricsEnabled,
-                onToggle = requestDesktopLyrics
+                onToggle = requestDesktopLyrics,
+                locked = desktopLyricsLocked,
+                onLockChange = onSetDesktopLyricsLocked
             )
         }
 
@@ -279,6 +303,74 @@ fun SettingsScreen(
             )
         }
 
+        item(key = "migration-label") {
+            GroupLabel("换机迁移")
+        }
+        item(key = "migration-group") {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(25.dp)
+            ) {
+                Column {
+                    SettingRow(
+                        iconRes = R.drawable.ic_move_up,
+                        title = "发送到另一台手机",
+                        subtitle = "生成迁移 ZIP，通过互传 / 蓝牙 / 微信发送",
+                        accent = CatMint,
+                        enabled = !migrationBusy,
+                        onClick = onShareMigration
+                    )
+                    GroupDivider()
+                    SettingRow(
+                        iconRes = R.drawable.ic_folder,
+                        title = "保存迁移文件",
+                        subtitle = "保存 ZIP 到文件管理器，之后自行传输",
+                        accent = CatViolet,
+                        enabled = !migrationBusy,
+                        onClick = {
+                            saveMigrationLauncher.launch(
+                                DataMigration.suggestedBackupFileName()
+                            )
+                        }
+                    )
+                    GroupDivider()
+                    SettingRow(
+                        iconRes = R.drawable.ic_move_down,
+                        title = "从迁移文件恢复",
+                        subtitle = "选择另一台手机导出的 ZIP；覆盖本机歌曲、歌单、统计与设置",
+                        accent = CatPeach,
+                        enabled = !migrationBusy,
+                        onClick = {
+                            importMigrationLauncher.launch(
+                                arrayOf(
+                                    "application/zip",
+                                    "application/octet-stream",
+                                    "application/x-zip-compressed",
+                                    "*/*"
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+        }
+        if (migrationProgress != null) {
+            item(key = "migration-progress") {
+                MigrationProgressCard(migrationProgress)
+            }
+        }
+        item(key = "migration-note") {
+            Text(
+                text = "新手机安装 CatMusic 后，从「设置 → 换机迁移 → 从迁移文件恢复」选择这个 ZIP。" +
+                    "迁移包只包含软件内副本与听歌记录，不会修改手机原始文件；请只通过可信方式发送到自己的设备。" +
+                    "迁移期间请保持应用在前台并留出足够空间；桌面歌词与通知权限需在新手机重新授权。",
+                style = MaterialTheme.typography.bodySmall,
+                color = CatTextTertiary.copy(alpha = 0.82f),
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+        }
+
         item(key = "data-label") {
             GroupLabel("数据")
         }
@@ -294,6 +386,7 @@ fun SettingsScreen(
                         subtitle = "$trackCount 首歌曲 · 删除软件内副本与歌单",
                         accent = CatDanger,
                         danger = true,
+                        enabled = !migrationBusy,
                         onClick = { confirmAction = ConfirmAction.ClearLibrary }
                     )
                     GroupDivider()
@@ -303,6 +396,7 @@ fun SettingsScreen(
                         subtitle = "当前累计 ${formatCompactDuration(totalListeningMs)}",
                         accent = CatDanger,
                         danger = true,
+                        enabled = !migrationBusy,
                         onClick = { confirmAction = ConfirmAction.ResetStats }
                     )
                 }
@@ -679,6 +773,50 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmAction = null }) {
+                    Text("取消", color = CatTextSecondary)
+                }
+            }
+        )
+    }
+
+    pendingImportUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingImportUri = null },
+            containerColor = Color(0xFF1A1424),
+            titleContentColor = CatCream,
+            textContentColor = CatTextSecondary,
+            title = {
+                Text(
+                    text = "从迁移文件恢复？",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Text(
+                    text = "将覆盖 CatMusic 内的现有歌曲副本、歌单、听歌统计和基础设置。" +
+                        "手机相册、下载或其他文件夹中的原始音频不会被删除；" +
+                        "桌面歌词悬浮窗、通知等系统权限需要在新手机重新授权。\n\n" +
+                        "建议恢复完成后再打开播放页。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    lineHeight = 21.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingImportUri = null
+                        onImportMigration(uri)
+                    }
+                ) {
+                    Text(
+                        text = "覆盖并导入",
+                        color = CatPeach,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportUri = null }) {
                     Text("取消", color = CatTextSecondary)
                 }
             }
@@ -1237,7 +1375,9 @@ private fun LyricTranslationCard(
 @Composable
 private fun DesktopLyricsCard(
     enabled: Boolean,
-    onToggle: (Boolean) -> Unit
+    onToggle: (Boolean) -> Unit,
+    locked: Boolean,
+    onLockChange: (Boolean) -> Unit
 ) {
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1294,8 +1434,59 @@ private fun DesktopLyricsCard(
                     )
                 )
             }
+            if (enabled) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 17.dp, end = 17.dp, bottom = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.035f))
+                        .bouncyClickable(pressScale = 0.985f) { onLockChange(!locked) }
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_lock),
+                        contentDescription = null,
+                        tint = if (locked) CatLime else CatTextTertiary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "锁定歌词",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = CatCream
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (locked) {
+                                "已锁定：点击完全穿透，从通知栏解锁"
+                            } else {
+                                "锁定后游戏点击不会误触歌词"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CatTextTertiary
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(
+                        checked = locked,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF11140A),
+                            checkedTrackColor = CatLime,
+                            uncheckedThumbColor = CatTextSecondary,
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.07f),
+                            uncheckedBorderColor = Color.White.copy(alpha = 0.16f)
+                        )
+                    )
+                }
+            }
             Text(
-                text = "需要系统悬浮窗权限；只在 CatMusic 退到后台时出现。悬浮窗上可切样式、调颜色和字号；锁定后完全点击穿透，不影响打游戏，点小「解锁」恢复控制。译文跟随上面的歌词翻译设置。",
+                text = "需要系统悬浮窗权限；只在 CatMusic 退到后台时出现。悬浮窗上可切样式、调颜色和字号；锁定后完全点击穿透，不影响打游戏，点歌词也不会有任何反应，需要从通知栏 / 系统媒体控制的「解锁桌面歌词」恢复。译文跟随上面的歌词翻译设置。",
                 style = MaterialTheme.typography.bodySmall,
                 color = CatTextTertiary.copy(alpha = 0.7f),
                 lineHeight = 17.sp,
@@ -1462,26 +1653,37 @@ private fun SettingRow(
     subtitle: String,
     accent: Color,
     danger: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .bouncyClickable(pressScale = 0.985f, onClick = onClick)
+            .bouncyClickable(
+                enabled = enabled,
+                pressScale = 0.985f,
+                onClick = onClick
+            )
             .padding(horizontal = 17.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val contentAlpha = if (enabled) 1f else 0.36f
         Box(
             modifier = Modifier
                 .size(38.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(accent.copy(alpha = if (danger) 0.09f else 0.11f)),
+                .background(
+                    accent.copy(
+                        alpha = (if (danger) 0.09f else 0.11f) *
+                            if (enabled) 1f else 0.35f
+                    )
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = null,
-                tint = accent,
+                tint = accent.copy(alpha = contentAlpha),
                 modifier = Modifier.size(19.dp)
             )
         }
@@ -1490,21 +1692,98 @@ private fun SettingRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                color = if (danger) CatDanger else CatCream
+                color = (if (danger) CatDanger else CatCream).copy(alpha = contentAlpha)
             )
             Spacer(Modifier.height(3.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = CatTextTertiary
+                color = CatTextTertiary.copy(alpha = contentAlpha)
             )
         }
         Icon(
             painter = painterResource(R.drawable.ic_chevron_right),
             contentDescription = null,
-            tint = CatTextTertiary.copy(alpha = 0.7f),
+            tint = CatTextTertiary.copy(alpha = 0.7f * contentAlpha),
             modifier = Modifier.size(18.dp)
         )
+    }
+}
+
+@Composable
+private fun MigrationProgressCard(progress: MigrationProgress) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(25.dp),
+        contentPadding = PaddingValues(horizontal = 17.dp, vertical = 16.dp)
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CatViolet.copy(alpha = 0.11f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_copy),
+                        contentDescription = null,
+                        tint = CatViolet,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(Modifier.width(13.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = progress.label,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = CatCream
+                    )
+                    if (progress.detail.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = progress.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CatTextTertiary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (progress.fraction >= 0f) {
+                    Text(
+                        text = "${(progress.fraction.coerceIn(0f, 1f) * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = CatViolet
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (progress.fraction >= 0f) {
+                LinearProgressIndicator(
+                    progress = { progress.fraction.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = CatViolet,
+                    trackColor = Color.White.copy(alpha = 0.07f)
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = CatViolet,
+                    trackColor = Color.White.copy(alpha = 0.07f)
+                )
+            }
+        }
     }
 }
 

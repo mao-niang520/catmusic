@@ -251,6 +251,7 @@
         playerBackdrop: $("#playerBackdrop"),
         closePlayer: $("#closePlayer"),
         playerSource: $("#playerSource"),
+        playerFav: $("#playerFav"),
         playerDownload: $("#playerDownload"),
         playerArt: $("#playerArt"),
         playerArtImage: $("#playerArtImage"),
@@ -329,6 +330,7 @@
         resolvedCache: new Map(),
         qualityCache: new Map(),
         downloaded: new Set(),
+        favorites: new Set(),
         downloadBusy: new Set(),
         downloadTimers: new Map(),
         isSeeking: false,
@@ -396,6 +398,131 @@
     };
 
     /* ------------------------------------------------------------------ */
+    /* Online favourites                                                  */
+    /* ------------------------------------------------------------------ */
+
+    function favoriteKey(track) {
+        if (!track) return "";
+        const source = cleanText(track.source);
+        const id = cleanText(track.id);
+        return source && id ? source + ":" + id : "";
+    }
+
+    function isFavorite(track) {
+        const key = favoriteKey(track);
+        return !!key && state.favorites.has(key);
+    }
+
+    function syncFavoriteKeys(keys) {
+        state.favorites = new Set(
+            (Array.isArray(keys) ? keys : []).map(key => String(key)).filter(Boolean)
+        );
+        refreshFavoriteButtons();
+    }
+
+    function refreshFavoriteButtons() {
+        $$(".track-fav").forEach(button => {
+            const active = state.favorites.has(button.dataset.favKey || "");
+            button.classList.toggle("is-active", active);
+            button.setAttribute("aria-pressed", active ? "true" : "false");
+            button.setAttribute(
+                "aria-label",
+                active ? "取消收藏" : "收藏到在线收藏"
+            );
+            useIcon(button, active ? "i-heart-filled" : "i-heart");
+        });
+        const playerFav = els.playerFav;
+        if (playerFav) {
+            const active = isFavorite(state.playerTrack || state.current);
+            playerFav.classList.toggle("is-active", active);
+            playerFav.setAttribute("aria-pressed", active ? "true" : "false");
+            playerFav.setAttribute(
+                "aria-label",
+                active ? "取消收藏当前歌曲" : "收藏当前歌曲"
+            );
+            useIcon(playerFav, active ? "i-heart-filled" : "i-heart");
+        }
+    }
+
+    function loadFavorites() {
+        if (!state.bridge || typeof state.bridge.favoriteKeys !== "function") return;
+        try {
+            const keys = parseJson(state.bridge.favoriteKeys());
+            syncFavoriteKeys(Array.isArray(keys) ? keys : []);
+        } catch (error) {
+            /* Favourites are a bonus; never block the search page for them. */
+        }
+    }
+
+    function toggleFavorite(track) {
+        const key = favoriteKey(track);
+        if (!key) return;
+        if (!state.bridge || typeof state.bridge.setOnlineFavorite !== "function") {
+            showToast("收藏需要在 CatMusic 应用内使用。");
+            return;
+        }
+        const next = !state.favorites.has(key);
+        if (next) {
+            state.favorites.add(key);
+        } else {
+            state.favorites.delete(key);
+        }
+        refreshFavoriteButtons();
+        let accepted = false;
+        try {
+            accepted = !!state.bridge.setOnlineFavorite(JSON.stringify(track), next);
+        } catch (error) {
+            accepted = false;
+        }
+        if (accepted !== next) {
+            if (next) {
+                state.favorites.delete(key);
+            } else {
+                state.favorites.add(key);
+            }
+            refreshFavoriteButtons();
+            showToast("收藏失败，请稍后再试。");
+            return;
+        }
+        showToast(next ? "已收藏到「在线收藏」" : "已取消收藏");
+    }
+
+    /**
+     * Entry point used by the native 歌单 → 在线收藏 shelf. It plays one
+     * collected song with the normal resolve path and opens the player.
+     */
+    window.CatMusic = {
+        playExternal(jsonText) {
+            const raw = typeof jsonText === "string" ? parseJson(jsonText) : jsonText;
+            if (!raw) return false;
+            const list = Array.isArray(raw) ? raw : [raw];
+            const tracks = list
+                .map((item, index) => normalizeTrack(item, index))
+                .filter(Boolean);
+            if (!tracks.length) return false;
+            tracks.forEach((track, index) => {
+                if (!cleanText(track.uiId)) {
+                    track.uiId = favoriteKey(track) + ":shelf:" + index;
+                }
+            });
+            state.results = tracks;
+            renderTracks(state.results);
+            if (els.discover) els.discover.hidden = true;
+            if (els.hero) els.hero.hidden = true;
+            if (els.resultsSection) els.resultsSection.hidden = false;
+            if (els.resultsTitle) els.resultsTitle.textContent = "在线收藏";
+            state.queue = tracks.slice();
+            state.queueIndex = 0;
+            beginPlayAt(0, { showOverlay: true, forceResolve: true });
+            return true;
+        },
+        setFavoriteKeys(keysJson) {
+            const keys = typeof keysJson === "string" ? parseJson(keysJson) : keysJson;
+            syncFavoriteKeys(keys);
+        }
+    };
+
+    /* ------------------------------------------------------------------ */
     /* Initialisation                                                     */
     /* ------------------------------------------------------------------ */
 
@@ -413,6 +540,7 @@
         renderDefaultQuality();
         updateOnlineState();
         updateDownloadButtons();
+        loadFavorites();
         bindEvents();
         configureAudio();
         configureMediaSession();
@@ -683,6 +811,12 @@
             playQueueOffset(-1);
         });
         els.nextBtn.addEventListener("click", () => playQueueOffset(1));
+        if (els.playerFav) {
+            els.playerFav.addEventListener("click", () => {
+                const track = state.playerTrack || state.current;
+                if (track) toggleFavorite(track);
+            });
+        }
         els.playerDownload.addEventListener("click", () => {
             const track = state.playerTrack;
             if (track) handleDownload(track, els.playerDownload);
@@ -871,16 +1005,11 @@
             messages.push(String(data.error));
         }
 
-        let hiddenPaidQQ = 0;
         const normalized = [];
         const seenUiIds = new Set();
         rawTracks.forEach((raw, index) => {
             const track = normalizeTrack(raw, index);
             if (!track) return;
-            if (track.source === "qq" && track.paid) {
-                hiddenPaidQQ += 1;
-                return;
-            }
             if (seenUiIds.has(track.uiId)) return;
             seenUiIds.add(track.uiId);
             normalized.push(track);
@@ -895,7 +1024,7 @@
 
         if (!normalized.length) {
             els.resultCount.hidden = true;
-            renderEmptyState(messages, hiddenPaidQQ);
+            renderEmptyState(messages);
         } else {
             els.emptyState.hidden = true;
             els.trackList.hidden = false;
@@ -961,7 +1090,7 @@
         els.sourceErrors.hidden = false;
     }
 
-    function renderEmptyState(messages, hiddenPaidQQ) {
+    function renderEmptyState(messages) {
         els.trackList.hidden = true;
         els.trackList.textContent = "";
         els.emptyState.hidden = false;
@@ -969,8 +1098,6 @@
         let copy = "换个关键词，或者打开更多音乐来源再试试。";
         if (messages && messages.length) {
             copy = "音乐接口暂时没有回应。可以稍后重试，或者切换一个来源。";
-        } else if (hiddenPaidQQ > 0) {
-            copy = "这些结果需要付费，暂时无法播放。试试换一个关键词或来源。";
         }
         els.emptyCopy.textContent = copy;
     }
@@ -1029,6 +1156,7 @@
         });
         els.trackList.appendChild(fragment);
         updateDownloadButtons();
+        refreshFavoriteButtons();
     }
 
     function refreshTrackSize(track) {
@@ -1104,7 +1232,6 @@
         row.setAttribute("aria-label", track.title + "， " + track.artist + "，点击播放");
         row.dataset.uiId = track.uiId;
         row.style.animationDelay = Math.min(index * 26, 240) + "ms";
-        if (track.paid) row.classList.add("paid-track");
 
         row.appendChild(buildCover(track, "track-cover"));
 
@@ -1125,11 +1252,13 @@
         const source = element("span", "track-source", sourceLabel(track.source));
         source.dataset.source = track.source;
         meta.appendChild(source);
-        if (track.duration > 0) {
+        const sizeInfo = trackSizeInfo(track);
+        if (!sizeInfo && track.duration > 0) {
+            // Duration is only shown when there is no size badge; otherwise
+            // the meta line gets too tight on narrow phones.
             meta.appendChild(element("span", "meta-dot"));
             meta.appendChild(element("span", "track-album", formatTime(track.duration)));
         }
-        const sizeInfo = trackSizeInfo(track);
         if (sizeInfo) {
             const lossless = track.bestQuality === "lossless" ||
                 (track.qualitySizes && Number(track.qualitySizes.lossless) > 0 &&
@@ -1151,6 +1280,15 @@
         indicator.setAttribute("aria-hidden", "true");
         actions.appendChild(indicator);
 
+        const favorite = element("button", "track-fav");
+        favorite.type = "button";
+        favorite.dataset.favKey = favoriteKey(track);
+        favorite.setAttribute("aria-pressed", "false");
+        favorite.setAttribute("aria-label", "收藏到在线收藏");
+        favorite.title = "收藏";
+        favorite.appendChild(iconNode("i-heart"));
+        actions.appendChild(favorite);
+
         const download = element("button", "track-download");
         download.type = "button";
         download.dataset.downloadFor = track.uiId;
@@ -1161,7 +1299,7 @@
         row.appendChild(actions);
 
         row.addEventListener("click", event => {
-            if (event.target.closest(".track-download")) return;
+            if (event.target.closest(".track-download, .track-fav")) return;
             playFromResults(track);
         });
         row.addEventListener("keydown", event => {
@@ -1170,6 +1308,10 @@
                 event.preventDefault();
                 playFromResults(track);
             }
+        });
+        favorite.addEventListener("click", event => {
+            event.stopPropagation();
+            toggleFavorite(track);
         });
         download.addEventListener("click", event => {
             event.stopPropagation();
@@ -1313,10 +1455,6 @@
 
     function playFromResults(track) {
         if (!track) return;
-        if (track.source === "qq" && track.paid) {
-            showToast("这首 QQ 音乐需要付费，暂不支持播放。");
-            return;
-        }
         let index = state.results.findIndex(item => item.uiId === track.uiId);
         if (index < 0) {
             index = state.results.indexOf(track);
@@ -1398,6 +1536,74 @@
         }
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Online listening statistics                                        */
+    /* ------------------------------------------------------------------ */
+
+    let onlineStatsTimer = 0;
+    let onlineStatsUiId = "";
+    let onlineStatsLastAt = 0;
+    const ONLINE_STATS_INTERVAL_MS = 5000;
+
+    function onlineStatsPayload(track) {
+        if (!track) return "";
+        // Never send lyrics or URLs through the bridge for a 5s tick.
+        return JSON.stringify({
+            source: track.source,
+            id: track.id,
+            uiId: track.uiId,
+            title: track.title
+        });
+    }
+
+    function beginOnlineStats() {
+        const track = state.current;
+        if (!track || !track.uiId) return;
+        if (onlineStatsUiId !== track.uiId) {
+            onlineStatsUiId = track.uiId;
+            if (state.bridge && typeof state.bridge.noteOnlinePlay === "function") {
+                try {
+                    state.bridge.noteOnlinePlay(onlineStatsPayload(track));
+                } catch (error) {
+                    /* Statistics must never break playback. */
+                }
+            }
+        }
+        onlineStatsLastAt = Date.now();
+        if (onlineStatsTimer) return;
+        onlineStatsTimer = window.setInterval(() => {
+            const current = state.current;
+            if (!current || current.uiId !== onlineStatsUiId) {
+                stopOnlineStatsTimer();
+                beginOnlineStats();
+                return;
+            }
+            if (els.audio.paused) return;
+            const now = Date.now();
+            const delta = now - onlineStatsLastAt;
+            onlineStatsLastAt = now;
+            if (delta > 0 &&
+                state.bridge &&
+                typeof state.bridge.addOnlineListening === "function") {
+                try {
+                    state.bridge.addOnlineListening(
+                        onlineStatsPayload(current),
+                        delta
+                    );
+                } catch (error) {
+                    /* ignore */
+                }
+            }
+        }, ONLINE_STATS_INTERVAL_MS);
+    }
+
+    function stopOnlineStatsTimer() {
+        if (onlineStatsTimer) {
+            window.clearInterval(onlineStatsTimer);
+            onlineStatsTimer = 0;
+        }
+    }
+
     function playAudio() {
         if (!state.current) {
             handlePlayButton();
@@ -1416,6 +1622,7 @@
         els.audio.play().then(() => {
             if (attempt === state.playControl) {
                 setResolving(false);
+                beginOnlineStats();
             }
         }).catch(error => {
             if (attempt !== state.playControl) return;
@@ -1516,6 +1723,7 @@
         }
         updateMiniPlayer(track);
         updateQueueCaption();
+        refreshFavoriteButtons();
     }
 
     function updateCurrentRows() {
@@ -1793,9 +2001,14 @@
         audio.addEventListener("play", () => {
             setResolving(false);
             setPlaybackUi(true);
+            beginOnlineStats();
         });
-        audio.addEventListener("pause", () => setPlaybackUi(false));
+        audio.addEventListener("pause", () => {
+            setPlaybackUi(false);
+            stopOnlineStatsTimer();
+        });
         audio.addEventListener("ended", () => {
+            stopOnlineStatsTimer();
             if (state.queue.length) {
                 playQueueOffset(1);
             } else {
@@ -2011,10 +2224,6 @@
             return;
         }
         if (state.downloadBusy.has(track.uiId)) return;
-        if (track.source === "qq" && track.paid) {
-            showToast("这首 QQ 音乐需要付费，暂不支持下载。");
-            return;
-        }
         if (!state.bridge) {
             showToast("下载功能需要在 Android 应用中使用。");
             return;

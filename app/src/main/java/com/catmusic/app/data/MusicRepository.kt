@@ -49,6 +49,12 @@ class MusicRepository private constructor(context: Context) {
     val lyricTranslationMode: StateFlow<LyricTranslationMode> =
         _lyricTranslationMode.asStateFlow()
 
+    private val _lyricMotion = MutableStateFlow(
+        LyricMotionStyle.fromKey(prefs.getString(KEY_LYRIC_MOTION, null))
+    )
+    val lyricMotion: StateFlow<LyricMotionStyle> =
+        _lyricMotion.asStateFlow()
+
     private val _fadeInMs = MutableStateFlow(
         prefs.getInt(KEY_FADE_IN_MS, DEFAULT_FADE_IN_MS).coerceIn(0, MAX_FADE_MS)
     )
@@ -80,6 +86,14 @@ class MusicRepository private constructor(context: Context) {
     private val _quickLinks = MutableStateFlow<List<QuickLink>>(emptyList())
     val quickLinks: StateFlow<List<QuickLink>> = _quickLinks.asStateFlow()
 
+    private val _onlineFavorites = MutableStateFlow<List<OnlineFavorite>>(emptyList())
+    val onlineFavorites: StateFlow<List<OnlineFavorite>> =
+        _onlineFavorites.asStateFlow()
+
+    private val _onlinePlaylists = MutableStateFlow<List<Playlist>>(emptyList())
+    val onlinePlaylists: StateFlow<List<Playlist>> =
+        _onlinePlaylists.asStateFlow()
+
     private val _homeBackgroundStyle = MutableStateFlow(
         HomeBackgroundStyle.fromKey(prefs.getString(KEY_HOME_BACKGROUND, null))
     )
@@ -100,6 +114,8 @@ class MusicRepository private constructor(context: Context) {
         _stats.value = loadStats()
         _playlists.value = loadPlaylists()
         _quickLinks.value = loadQuickLinks()
+        _onlineFavorites.value = loadOnlineFavorites()
+        _onlinePlaylists.value = loadOnlinePlaylists()
     }
 
     fun artworkDir(): File {
@@ -142,6 +158,11 @@ class MusicRepository private constructor(context: Context) {
     fun setLyricTranslationMode(mode: LyricTranslationMode) {
         _lyricTranslationMode.value = mode
         prefs.edit().putString(KEY_LYRIC_TRANSLATION, mode.key).apply()
+    }
+
+    fun setLyricMotionStyle(motion: LyricMotionStyle) {
+        _lyricMotion.value = motion
+        prefs.edit().putString(KEY_LYRIC_MOTION, motion.key).apply()
     }
 
     fun setFadeInMs(value: Int) {
@@ -235,6 +256,163 @@ class MusicRepository private constructor(context: Context) {
             if (updated.size == _quickLinks.value.size) return
             _quickLinks.value = updated
             prefs.edit().putString(KEY_QUICK_LINKS, quickLinksJson(updated)).apply()
+        }
+    }
+
+    // ── Online favourites ─────────────────────────────────────────────────
+
+    fun isOnlineFavorite(key: String): Boolean =
+        _onlineFavorites.value.any { it.key == key }
+
+    /**
+     * Adds the song when it is new, removes it when it is already saved.
+     * New entries go to the top so the playlist reads like a “recently
+     * collected” shelf. Returns true when the song is saved afterwards.
+     */
+    fun toggleOnlineFavorite(favorite: OnlineFavorite): Boolean = synchronized(lock) {
+        val current = _onlineFavorites.value
+        val existing = current.firstOrNull { it.key == favorite.key }
+        if (existing != null) {
+            val updated = current.filterNot { it.key == favorite.key }
+            _onlineFavorites.value = updated
+            prefs.edit().putString(KEY_ONLINE_FAVORITES, onlineFavoritesJson(updated)).apply()
+            removeKeysFromOnlinePlaylistsLocked(setOf(favorite.key))
+            false
+        } else {
+            if (current.size >= OnlineFavorite.MAX_ITEMS) return@synchronized false
+            val updated = (listOf(favorite) + current).take(OnlineFavorite.MAX_ITEMS)
+            _onlineFavorites.value = updated
+            prefs.edit().putString(KEY_ONLINE_FAVORITES, onlineFavoritesJson(updated)).apply()
+            true
+        }
+    }
+
+    fun removeOnlineFavorite(key: String) {
+        synchronized(lock) {
+            val updated = _onlineFavorites.value.filterNot { it.key == key }
+            if (updated.size == _onlineFavorites.value.size) return
+            _onlineFavorites.value = updated
+            prefs.edit().putString(KEY_ONLINE_FAVORITES, onlineFavoritesJson(updated)).apply()
+            removeKeysFromOnlinePlaylistsLocked(setOf(key))
+        }
+    }
+
+    // ── Online playlists (collections of favourites) ──────────────────────
+
+    fun createOnlinePlaylist(name: String): Playlist? {
+        val cleanName = name.trim().take(40)
+        if (cleanName.isBlank()) return null
+        synchronized(lock) {
+            if (_onlinePlaylists.value.size >= MAX_ONLINE_PLAYLISTS) return null
+            val now = System.currentTimeMillis()
+            val playlist = Playlist(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                createdAt = now,
+                updatedAt = now
+            )
+            _onlinePlaylists.value = (_onlinePlaylists.value + playlist)
+                .sortedByDescending { it.updatedAt }
+            saveOnlinePlaylistsLocked()
+            return playlist
+        }
+    }
+
+    fun renameOnlinePlaylist(playlistId: String, name: String): Boolean {
+        val cleanName = name.trim().take(40)
+        if (cleanName.isBlank()) return false
+        synchronized(lock) {
+            var changed = false
+            val updated = _onlinePlaylists.value.map { playlist ->
+                if (playlist.id == playlistId && playlist.name != cleanName) {
+                    changed = true
+                    playlist.copy(name = cleanName, updatedAt = System.currentTimeMillis())
+                } else {
+                    playlist
+                }
+            }
+            if (changed) {
+                _onlinePlaylists.value = updated.sortedByDescending { it.updatedAt }
+                saveOnlinePlaylistsLocked()
+            }
+            return changed
+        }
+    }
+
+    fun deleteOnlinePlaylist(playlistId: String) {
+        synchronized(lock) {
+            val updated = _onlinePlaylists.value.filterNot { it.id == playlistId }
+            if (updated.size != _onlinePlaylists.value.size) {
+                _onlinePlaylists.value = updated
+                saveOnlinePlaylistsLocked()
+            }
+        }
+    }
+
+    fun addFavoritesToOnlinePlaylist(playlistId: String, keys: List<String>): Int {
+        synchronized(lock) {
+            val validKeys = _onlineFavorites.value.mapTo(HashSet()) { it.key }
+            var added = 0
+            val updated = _onlinePlaylists.value.map { playlist ->
+                if (playlist.id != playlistId) return@map playlist
+                val newKeys = keys
+                    .filter { it in validKeys && it !in playlist.trackIds }
+                    .distinct()
+                if (newKeys.isEmpty()) {
+                    playlist
+                } else {
+                    added = newKeys.size
+                    playlist.copy(
+                        trackIds = playlist.trackIds + newKeys,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                }
+            }
+            if (added > 0) {
+                _onlinePlaylists.value = updated.sortedByDescending { it.updatedAt }
+                saveOnlinePlaylistsLocked()
+            }
+            return added
+        }
+    }
+
+    fun removeFavoriteFromOnlinePlaylist(playlistId: String, key: String): Boolean {
+        synchronized(lock) {
+            var changed = false
+            val updated = _onlinePlaylists.value.map { playlist ->
+                if (playlist.id == playlistId && key in playlist.trackIds) {
+                    changed = true
+                    playlist.copy(
+                        trackIds = playlist.trackIds - key,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                } else {
+                    playlist
+                }
+            }
+            if (changed) {
+                _onlinePlaylists.value = updated
+                saveOnlinePlaylistsLocked()
+            }
+            return changed
+        }
+    }
+
+    private fun removeKeysFromOnlinePlaylistsLocked(keys: Set<String>) {
+        if (keys.isEmpty() || _onlinePlaylists.value.isEmpty()) return
+        var changed = false
+        val updated = _onlinePlaylists.value.map { playlist ->
+            val remaining = playlist.trackIds.filterNot { it in keys }
+            if (remaining.size != playlist.trackIds.size) {
+                changed = true
+                playlist.copy(trackIds = remaining)
+            } else {
+                playlist
+            }
+        }
+        if (changed) {
+            _onlinePlaylists.value = updated
+            saveOnlinePlaylistsLocked()
         }
     }
 
@@ -506,6 +684,39 @@ class MusicRepository private constructor(context: Context) {
         }
     }
 
+    /** Captures tracks, listening statistics, playlists and quick links. */
+    fun snapshot(): LibrarySnapshot = synchronized(lock) {
+        LibrarySnapshot(
+            tracks = _tracks.value.toList(),
+            stats = _stats.value,
+            playlists = _playlists.value.toList(),
+            quickLinks = _quickLinks.value.toList()
+        )
+    }
+
+    /**
+     * Replaces the whole in-memory library and persists it. Used by the
+     * migration import after all files have been validated and installed.
+     */
+    fun replaceAll(snapshot: LibrarySnapshot) {
+        synchronized(lock) {
+            _tracks.value = snapshot.tracks.sortedWith(
+                compareByDescending<Track> { it.addedAt }.thenBy { it.title }
+            )
+            _stats.value = snapshot.stats
+            _playlists.value = snapshot.playlists
+                .sortedByDescending { it.updatedAt }
+            _quickLinks.value = snapshot.quickLinks.take(MAX_QUICK_LINKS)
+            saveTracksLocked(_tracks.value)
+            persistStatsLocked()
+            savePlaylistsLocked()
+            prefs.edit()
+                .putString(KEY_QUICK_LINKS, quickLinksJson(_quickLinks.value))
+                .apply()
+            lastStatsPersistAt = SystemClock.elapsedRealtime()
+        }
+    }
+
     private fun deleteTrackAssets(track: Track) {
         AudioFileStore.deleteManagedAudio(appContext, track.uri)
         deleteFilesWithPrefix(artworkDir(), track.id)
@@ -544,14 +755,15 @@ class MusicRepository private constructor(context: Context) {
 
     fun recordPlay(trackId: String) {
         if (trackId.isBlank()) return
+        val statsId = statsIdFor(trackId)
         synchronized(lock) {
             val current = _stats.value
-            val old = current.tracks[trackId] ?: TrackStats()
+            val old = current.tracks[statsId] ?: TrackStats()
             val next = old.copy(
                 playCount = old.playCount + 1,
                 lastPlayedAt = System.currentTimeMillis()
             )
-            _stats.value = current.copy(tracks = current.tracks + (trackId to next))
+            _stats.value = current.copy(tracks = current.tracks + (statsId to next))
             persistStatsLocked()
             lastStatsPersistAt = SystemClock.elapsedRealtime()
         }
@@ -559,18 +771,19 @@ class MusicRepository private constructor(context: Context) {
 
     fun addListeningTime(trackId: String, deltaMs: Long) {
         if (trackId.isBlank() || deltaMs <= 0L) return
+        val statsId = statsIdFor(trackId)
         val safeDelta = deltaMs.coerceAtMost(60_000L)
         val today = LocalDate.now().toString()
         synchronized(lock) {
             val current = _stats.value
-            val old = current.tracks[trackId] ?: TrackStats()
+            val old = current.tracks[statsId] ?: TrackStats()
             val updatedTrack = old.copy(listenedMs = old.listenedMs + safeDelta)
             val updatedDaily = current.dailyMs.toMutableMap().apply {
                 put(today, (get(today) ?: 0L) + safeDelta)
             }
             _stats.value = current.copy(
                 totalMs = current.totalMs + safeDelta,
-                tracks = current.tracks + (trackId to updatedTrack),
+                tracks = current.tracks + (statsId to updatedTrack),
                 dailyMs = updatedDaily
             )
             val now = SystemClock.elapsedRealtime()
@@ -581,8 +794,52 @@ class MusicRepository private constructor(context: Context) {
         }
     }
 
+    /**
+     * Online playback is keyed by "source:id" until the song is downloaded.
+     * Once the matching library track exists, statistics should land on the
+     * library id instead, so listening after a download keeps adding to the
+     * same song instead of a throw-away streaming id.
+     */
+    private fun statsIdFor(trackId: String): String {
+        val tracks = _tracks.value
+        if (tracks.any { it.id == trackId }) return trackId
+        val separator = trackId.indexOf(':')
+        if (separator <= 0 || separator >= trackId.lastIndex) return trackId
+        val source = trackId.substring(0, separator)
+        val sourceId = trackId.substring(separator + 1)
+        if (source.isBlank() || sourceId.isBlank()) return trackId
+        val candidate = UUID.nameUUIDFromBytes(
+            "online|$source|$sourceId".toByteArray(Charsets.UTF_8)
+        ).toString()
+        return if (tracks.any { it.id == candidate }) candidate else trackId
+    }
+
     fun flushStats() {
         synchronized(lock) {
+            persistStatsLocked()
+            lastStatsPersistAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    /**
+     * Moves the listening history of one id onto another. Used when an online
+     * song is saved into the library: the time already listened to through the
+     * stream follows the song instead of staying under a throw-away id.
+     */
+    fun mergeTrackStats(fromId: String, toId: String) {
+        if (fromId.isBlank() || toId.isBlank() || fromId == toId) return
+        synchronized(lock) {
+            val current = _stats.value
+            val source = current.tracks[fromId] ?: return
+            val target = current.tracks[toId] ?: TrackStats()
+            val merged = TrackStats(
+                listenedMs = target.listenedMs + source.listenedMs,
+                playCount = target.playCount + source.playCount,
+                lastPlayedAt = maxOf(target.lastPlayedAt, source.lastPlayedAt)
+            )
+            _stats.value = current.copy(
+                tracks = current.tracks - fromId + (toId to merged)
+            )
             persistStatsLocked()
             lastStatsPersistAt = SystemClock.elapsedRealtime()
         }
@@ -747,8 +1004,75 @@ class MusicRepository private constructor(context: Context) {
         }
     }
 
-    private fun quickLinksJson(links: List<QuickLink>): String {
+    private fun saveOnlinePlaylistsLocked() {
+        try {
+            prefs.edit()
+                .putString(KEY_ONLINE_PLAYLISTS, playlistsJson(_onlinePlaylists.value))
+                .apply()
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to persist online playlists", error)
+        }
+    }
+
+    private fun loadOnlinePlaylists(): List<Playlist> {
+        val raw = prefs.getString(KEY_ONLINE_PLAYLISTS, null) ?: return emptyList()
+        return parsePlaylists(raw).take(MAX_ONLINE_PLAYLISTS)
+    }
+
+    private fun playlistsJson(playlists: List<Playlist>): String {
         val array = JSONArray()
+        playlists.forEach { playlist ->
+            val ids = JSONArray()
+            playlist.trackIds.forEach { trackId -> ids.put(trackId) }
+            array.put(
+                JSONObject()
+                    .put("id", playlist.id)
+                    .put("name", playlist.name)
+                    .put("trackIds", ids)
+                    .put("createdAt", playlist.createdAt)
+                    .put("updatedAt", playlist.updatedAt)
+            )
+        }
+        return array.toString()
+    }
+
+    private fun parsePlaylists(raw: String): List<Playlist> {
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val id = item.optString("id")
+                    val name = item.optString("name")
+                    if (id.isBlank() || name.isBlank()) continue
+                    val idsArray = item.optJSONArray("trackIds")
+                    val ids = buildList {
+                        if (idsArray != null) {
+                            for (idIndex in 0 until idsArray.length()) {
+                                idsArray.optString(idIndex)
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let(::add)
+                            }
+                        }
+                    }
+                    add(
+                        Playlist(
+                            id = id,
+                            name = name,
+                            trackIds = ids.distinct(),
+                            createdAt = item.optLong("createdAt", 0L),
+                            updatedAt = item.optLong("updatedAt", 0L)
+                        )
+                    )
+                }
+            }.sortedByDescending { it.updatedAt }
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to parse playlists", error)
+            emptyList()
+        }
+    }
+
+    private fun quickLinksJson(links: List<QuickLink>): String {        val array = JSONArray()
         links.forEach { link ->
             array.put(
                 JSONObject()
@@ -799,8 +1123,30 @@ class MusicRepository private constructor(context: Context) {
         }
     }
 
-    private fun loadStats(): ListeningStats {
-        val raw = prefs.getString(KEY_STATS, null) ?: return ListeningStats()
+    private fun onlineFavoritesJson(items: List<OnlineFavorite>): String {
+        val array = JSONArray()
+        items.forEach { favorite -> array.put(favorite.toJson()) }
+        return array.toString()
+    }
+
+    private fun loadOnlineFavorites(): List<OnlineFavorite> {
+        val raw = prefs.getString(KEY_ONLINE_FAVORITES, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    if (size >= OnlineFavorite.MAX_ITEMS) break
+                    val item = array.optJSONObject(index) ?: continue
+                    OnlineFavorite.fromJson(item)?.let(::add)
+                }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to load online favourites", error)
+            emptyList()
+        }
+    }
+
+    private fun loadStats(): ListeningStats {        val raw = prefs.getString(KEY_STATS, null) ?: return ListeningStats()
         return try {
             val root = JSONObject(raw)
             val tracksJson = root.optJSONObject("tracks")
@@ -843,6 +1189,7 @@ class MusicRepository private constructor(context: Context) {
         private const val KEY_AUDIO_LEVEL = "audio_reactive_level"
         private const val KEY_LYRIC_FPS = "lyric_render_fps"
         private const val KEY_LYRIC_TRANSLATION = "lyric_translation_mode_v1"
+        private const val KEY_LYRIC_MOTION = "landscape_lyric_motion_v1"
         private const val KEY_FADE_IN_MS = "playback_fade_in_ms_v1"
         private const val KEY_FADE_OUT_MS = "playback_fade_out_ms_v1"
         private const val KEY_DESKTOP_LYRICS = "desktop_lyrics_enabled_v1"
@@ -856,6 +1203,9 @@ class MusicRepository private constructor(context: Context) {
         private const val KEY_LIBRARY_LAYOUT = "library_layout_style_v1"
         private const val KEY_PLAYLISTS = "playlists"
         private const val KEY_QUICK_LINKS = "quick_links"
+        private const val KEY_ONLINE_FAVORITES = "online_favorites_v1"
+        private const val KEY_ONLINE_PLAYLISTS = "online_playlists_v1"
+        private const val MAX_ONLINE_PLAYLISTS = 50
         private const val KEY_HOME_BACKGROUND = "home_background"
         private const val KEY_CUSTOM_HOME_BACKGROUND = "custom_home_background"
         private const val ARTWORK_DIR = "artwork"
@@ -866,6 +1216,7 @@ class MusicRepository private constructor(context: Context) {
         @Volatile
         private var instance: MusicRepository? = null
 
+        @JvmStatic
         fun initialize(context: Context) {
             if (instance == null) {
                 synchronized(this) {
@@ -876,6 +1227,7 @@ class MusicRepository private constructor(context: Context) {
             }
         }
 
+        @JvmStatic
         fun get(context: Context): MusicRepository {
             return instance ?: synchronized(this) {
                 instance ?: MusicRepository(context.applicationContext).also { instance = it }

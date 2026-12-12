@@ -32,10 +32,12 @@ import kotlin.math.roundToInt
  *
  * The idle window contains only the lyric and its translation: no permanent
  * card, header or unlock button. Tapping the lyric reveals a compact toolbar;
- * it auto-hides again so the overlay stays quiet over games. When locked, the
- * lyric window itself is not touchable. A transparent tap zone follows only
- * the text; tapping it reveals a temporary "解锁" pill. The lock therefore no
- * longer leaves a visible button hanging beside the lyrics.
+ * it auto-hides again so the overlay stays quiet over games.
+ *
+ * When locked, the whole window gets FLAG_NOT_TOUCHABLE and the overlay adds
+ * no tap zone at all: every touch passes straight through to the game. The
+ * lock is released from the media notification / system media controls
+ * ("解锁桌面歌词"), never by tapping the lyric text.
  */
 @SuppressLint("ClickableViewAccessibility")
 class DesktopLyricsOverlay(
@@ -68,14 +70,7 @@ class DesktopLyricsOverlay(
     private var lastLine: String? = null
     private var lastTranslation: String? = null
 
-    private var hotspotView: View? = null
-    private var hotspotParams: WindowManager.LayoutParams? = null
-    private var hotspotUpdateScheduled = false
-    private var unlockHint: TextView? = null
-    private var unlockHintParams: WindowManager.LayoutParams? = null
-
     private val hideChromeRunnable = Runnable { hideControls() }
-    private val hideUnlockRunnable = Runnable { removeUnlockHint() }
 
     val isShowing: Boolean get() = mainWindow != null
 
@@ -83,7 +78,6 @@ class DesktopLyricsOverlay(
         if (!Settings.canDrawOverlays(context)) return
         ensureWindow()
         updateContent(line)
-        if (config.locked) scheduleHotspotUpdate()
     }
 
     /** Called when the appearance changes in the app or in this window. */
@@ -98,7 +92,6 @@ class DesktopLyricsOverlay(
             applyLockState()
         } else {
             updateWindowFlags()
-            if (config.locked) scheduleHotspotUpdate()
             if (controlsVisible && !config.locked) scheduleHideControls()
         }
     }
@@ -117,15 +110,10 @@ class DesktopLyricsOverlay(
             (metrics.heightPixels - window.height).coerceAtLeast(0)
         )
         runCatching { manager.updateViewLayout(window, params) }
-        if (config.locked) scheduleHotspotUpdate() else positionUnlockHint()
     }
 
     fun hide() {
         mainHandler.removeCallbacks(hideChromeRunnable)
-        mainHandler.removeCallbacks(hideUnlockRunnable)
-        hotspotUpdateScheduled = false
-        removeUnlockHint()
-        removeHotspot()
         paletteOpen = false
         controlsVisible = false
         val view = mainWindow ?: return
@@ -164,7 +152,6 @@ class DesktopLyricsOverlay(
 
     private fun ensureWindow() {
         if (mainWindow != null) return
-        hotspotUpdateScheduled = false
         val manager = windowManager ?: return
         if (!Settings.canDrawOverlays(context)) return
 
@@ -347,7 +334,6 @@ class DesktopLyricsOverlay(
             translation.visibility = if (translated.isEmpty()) View.GONE else View.VISIBLE
             lastTranslation = translated
         }
-        if (config.locked) scheduleHotspotUpdate()
     }
 
     private fun showControls() {
@@ -460,8 +446,6 @@ class DesktopLyricsOverlay(
             Color.argb(200, 0, 0, 0)
         )
         translation.invalidate()
-
-        if (locked) scheduleHotspotUpdate()
     }
 
     private fun styleControls() {
@@ -518,12 +502,6 @@ class DesktopLyricsOverlay(
         }
         updateWindowFlags()
         applyAppearance()
-        if (config.locked) {
-            scheduleHotspotUpdate()
-        } else {
-            removeHotspot()
-            removeUnlockHint()
-        }
     }
 
     private fun updateWindowFlags() {
@@ -535,246 +513,6 @@ class DesktopLyricsOverlay(
             0
         }
         runCatching { windowManager?.updateViewLayout(root, params) }
-    }
-
-    private fun scheduleHotspotUpdate() {
-        if (!config.locked || mainWindow == null || hotspotUpdateScheduled) return
-        hotspotUpdateScheduled = true
-        mainWindow?.post {
-            hotspotUpdateScheduled = false
-            updateLockHotspot()
-        }
-    }
-
-    private fun updateLockHotspot() {
-        if (!config.locked || mainWindow == null) {
-            removeHotspot()
-            removeUnlockHint()
-            return
-        }
-        val bounds = visibleTextBounds() ?: return
-        val manager = windowManager ?: return
-        val params = mainParams ?: return
-        val metrics = context.resources.displayMetrics
-        val width = (bounds.right - bounds.left).roundToInt().coerceAtLeast(dp(44f))
-        val height = (bounds.bottom - bounds.top).roundToInt().coerceAtLeast(dp(28f))
-        val x = (params.x + bounds.left.roundToInt())
-            .coerceIn(0, (metrics.widthPixels - width).coerceAtLeast(0))
-        val y = (params.y + bounds.top.roundToInt())
-            .coerceIn(0, (metrics.heightPixels - height).coerceAtLeast(0))
-
-        val existing = hotspotView
-        if (existing == null) {
-            val view = View(context).apply {
-                isClickable = true
-                contentDescription = "点击歌词显示解锁"
-                setOnClickListener {
-                    if (config.locked) showUnlockHint()
-                }
-            }
-            val layout = WindowManager.LayoutParams(
-                width,
-                height,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                baseFlags(),
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                this.x = x
-                this.y = y
-            }
-            val added = runCatching {
-                manager.addView(view, layout)
-                true
-            }.getOrElse { false }
-            if (added) {
-                hotspotView = view
-                hotspotParams = layout
-            }
-        } else {
-            val layout = hotspotParams ?: return
-            if (layout.width == width &&
-                layout.height == height &&
-                layout.x == x &&
-                layout.y == y
-            ) {
-                if (unlockHint != null) positionUnlockHint()
-                return
-            }
-            layout.width = width
-            layout.height = height
-            layout.x = x
-            layout.y = y
-            runCatching { manager.updateViewLayout(existing, layout) }
-        }
-        if (unlockHint != null) positionUnlockHint()
-    }
-
-    private fun visibleTextBounds(): TextBounds? {
-        val lyric = lyricView ?: return null
-        val lyricLayout = lyric.layout ?: return null
-        if (lyric.width <= 0 || lyric.height <= 0) return null
-
-        val location = IntArray(2)
-        lyric.getLocationInWindow(location)
-        val lyricMaxWidth = (lyric.width - lyric.totalPaddingLeft - lyric.totalPaddingRight)
-            .coerceAtLeast(1)
-            .toFloat()
-        val lyricTextWidth = if (lyricLayout.lineCount > 0) {
-            (0 until lyricLayout.lineCount)
-                .maxOf { lyricLayout.getLineWidth(it) }
-                .coerceIn(1f, lyricMaxWidth)
-        } else {
-            lyricMaxWidth
-        }
-        val lyricLeft = location[0] + (lyric.width - lyricTextWidth) / 2f
-        val lyricTop = location[1] + lyric.paddingTop.toFloat()
-        val lyricBottom = lyricTop + lyricLayout.height
-
-        var left = lyricLeft
-        var right = lyricLeft + lyricTextWidth
-        var top = lyricTop
-        var bottom = lyricBottom
-
-        val translation = translationView
-        if (translation != null &&
-            translation.visibility == View.VISIBLE &&
-            translation.layout != null
-        ) {
-            val translationLayout = translation.layout ?: return null
-            val translationLocation = IntArray(2)
-            translation.getLocationInWindow(translationLocation)
-            val translationMaxWidth = (
-                translation.width -
-                    translation.totalPaddingLeft -
-                    translation.totalPaddingRight
-                ).coerceAtLeast(1).toFloat()
-            val translationTextWidth = if (translationLayout.lineCount > 0) {
-                (0 until translationLayout.lineCount)
-                    .maxOf { translationLayout.getLineWidth(it) }
-                    .coerceIn(1f, translationMaxWidth)
-            } else {
-                translationMaxWidth
-            }
-            val translationLeft =
-                translationLocation[0] + (translation.width - translationTextWidth) / 2f
-            val translationTop =
-                translationLocation[1] + translation.paddingTop.toFloat()
-            left = min(left, translationLeft)
-            right = max(right, translationLeft + translationTextWidth)
-            top = min(top, translationTop)
-            bottom = max(bottom, translationTop + translationLayout.height)
-        }
-
-        return TextBounds(
-            left = left - dp(12f),
-            top = top - dp(7f),
-            right = right + dp(12f),
-            bottom = bottom + dp(10f)
-        )
-    }
-
-    private fun showUnlockHint() {
-        if (!config.locked) return
-        val hotspot = hotspotParams ?: return
-        removeUnlockHint()
-
-        val hint = TextView(context).apply {
-            text = "解锁"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-            setPadding(dp(8f), dp(3f), dp(8f), dp(3f))
-            contentDescription = "解锁桌面歌词"
-            setOnClickListener {
-                removeUnlockHint()
-                setLocked(false)
-                showControls()
-            }
-        }
-        styleUnlockHint(hint)
-
-        val metrics = context.resources.displayMetrics
-        val hintWidth = dp(48f)
-        val hintHeight = dp(25f)
-        val x = (hotspot.x + hotspot.width - hintWidth)
-            .coerceIn(0, (metrics.widthPixels - hintWidth).coerceAtLeast(0))
-        val above = hotspot.y - hintHeight - dp(6f)
-        val y = if (above >= 0) {
-            above
-        } else {
-            (hotspot.y + hotspot.height + dp(6f))
-                .coerceIn(0, (metrics.heightPixels - hintHeight).coerceAtLeast(0))
-        }
-        val layout = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            baseFlags(),
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            this.x = x
-            this.y = y
-        }
-        val added = runCatching {
-            windowManager?.addView(hint, layout)
-            true
-        }.getOrElse { false }
-        if (!added) return
-        unlockHint = hint
-        unlockHintParams = layout
-        hint.post { positionUnlockHint() }
-        mainHandler.removeCallbacks(hideUnlockRunnable)
-        mainHandler.postDelayed(hideUnlockRunnable, 4_000L)
-    }
-
-    private fun styleUnlockHint(hint: TextView) {
-        val color = config.colorArgb
-        hint.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(50f).toFloat()
-            setColor(Color.argb(170, 9, 10, 15))
-            setStroke(dp(1f), withAlpha(color, 150))
-        }
-        hint.setTextColor(withAlpha(color, 230))
-    }
-
-    private fun positionUnlockHint() {
-        val hint = unlockHint ?: return
-        val layout = unlockHintParams ?: return
-        val hotspot = hotspotParams ?: return
-        val metrics = context.resources.displayMetrics
-        val width = hint.width.takeIf { it > 0 } ?: dp(48f)
-        val height = hint.height.takeIf { it > 0 } ?: dp(25f)
-        val x = (hotspot.x + hotspot.width - width)
-            .coerceIn(0, (metrics.widthPixels - width).coerceAtLeast(0))
-        val above = hotspot.y - height - dp(6f)
-        val y = if (above >= 0) {
-            above
-        } else {
-            (hotspot.y + hotspot.height + dp(6f))
-                .coerceIn(0, (metrics.heightPixels - height).coerceAtLeast(0))
-        }
-        if (layout.x == x && layout.y == y) return
-        layout.x = x
-        layout.y = y
-        runCatching { windowManager?.updateViewLayout(hint, layout) }
-    }
-
-    private fun removeUnlockHint() {
-        mainHandler.removeCallbacks(hideUnlockRunnable)
-        val hint = unlockHint ?: return
-        unlockHint = null
-        unlockHintParams = null
-        runCatching { windowManager?.removeView(hint) }
-    }
-
-    private fun removeHotspot() {
-        val hotspot = hotspotView ?: return
-        hotspotView = null
-        hotspotParams = null
-        runCatching { windowManager?.removeView(hotspot) }
     }
 
     private fun baseFlags(): Int =
@@ -818,13 +556,6 @@ class DesktopLyricsOverlay(
         Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
 
     private fun dp(value: Float): Int = (value * density + 0.5f).toInt()
-
-    private data class TextBounds(
-        val left: Float,
-        val top: Float,
-        val right: Float,
-        val bottom: Float
-    )
 
     private inner class LyricTouchListener : View.OnTouchListener {
         private var startRawX = 0f

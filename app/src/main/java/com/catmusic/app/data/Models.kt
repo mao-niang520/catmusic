@@ -28,6 +28,14 @@ data class ListeningStats(
     val dailyMs: Map<String, Long> = emptyMap()
 )
 
+/** A complete, in-memory view used when exporting or restoring a library. */
+data class LibrarySnapshot(
+    val tracks: List<Track>,
+    val stats: ListeningStats,
+    val playlists: List<Playlist>,
+    val quickLinks: List<QuickLink>
+)
+
 const val MAX_QUICK_LINKS = 10
 
 /**

@@ -2,6 +2,8 @@ package com.catmusic.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,11 +25,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +40,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.catmusic.app.R
+import com.catmusic.app.data.OnlineFavorite
 import com.catmusic.app.data.Playlist
 import com.catmusic.app.data.Track
 import com.catmusic.app.ui.components.CoverArt
@@ -75,6 +84,7 @@ import com.catmusic.app.ui.components.GlassCard
 import com.catmusic.app.ui.components.GlassDropdownMenu
 import com.catmusic.app.ui.components.GradientCtaButton
 import com.catmusic.app.ui.components.GradientTitle
+import com.catmusic.app.ui.components.LiquidGlassSurface
 import com.catmusic.app.ui.components.PlayerUiSnapshot
 import com.catmusic.app.ui.components.TinyLabel
 import com.catmusic.app.ui.components.bouncyClickable
@@ -109,13 +119,29 @@ fun PlaylistsScreen(
     onRemoveTrack: (String, String) -> Unit,
     onMoveTrack: (String, String, Int) -> Unit,
     onShowImport: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onlineFavorites: List<OnlineFavorite> = emptyList(),
+    onPlayOnlineFavorite: (OnlineFavorite) -> Unit = {},
+    onPlayAllOnlineFavorites: (List<OnlineFavorite>) -> Unit = {},
+    onRemoveOnlineFavorite: (OnlineFavorite) -> Unit = {},
+    onSaveOnlineFavorite: (OnlineFavorite) -> Unit = {},
+    onlineSavingKeys: Set<String> = emptySet(),
+    onlinePlaylists: List<Playlist> = emptyList(),
+    downloadedOnlineKeys: Set<String> = emptySet(),
+    onPlayOnlineQueue: (List<OnlineFavorite>, String) -> Unit = { _, _ -> },
+    onCreateOnlinePlaylist: (String) -> Playlist? = { null },
+    onRenameOnlinePlaylist: (String, String) -> Unit = { _, _ -> },
+    onDeleteOnlinePlaylist: (String) -> Unit = {},
+    onAddToOnlinePlaylist: (String, List<String>) -> Unit = { _, _ -> },
+    onRemoveFromOnlinePlaylist: (String, String) -> Unit = { _, _ -> },
+    onGoOnline: () -> Unit = {}
 ) {
     var openedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var createDialogOpen by rememberSaveable { mutableStateOf(false) }
     var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var addTracksTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var shelfMode by rememberSaveable { mutableStateOf(PlaylistShelfMode.LOCAL) }
 
     val trackById = remember(tracks) { tracks.associateBy { it.id } }
     val openedPlaylist = playlists.firstOrNull { it.id == openedPlaylistId }
@@ -154,10 +180,29 @@ fun PlaylistsScreen(
             PlaylistOverview(
                 playlists = playlists,
                 trackById = trackById,
+                player = player,
                 onCreate = { createDialogOpen = true },
                 onOpen = { openedPlaylistId = it.id },
                 onRename = { renameTargetId = it.id },
-                onDelete = { deleteTargetId = it.id }
+                onDelete = { deleteTargetId = it.id },
+                shelfMode = shelfMode,
+                onShelfModeChange = { shelfMode = it },
+                onlineFavorites = onlineFavorites,
+                onPlayOnlineFavorite = onPlayOnlineFavorite,
+                onPlayAllOnlineFavorites = onPlayAllOnlineFavorites,
+                onRemoveOnlineFavorite = onRemoveOnlineFavorite,
+                onSaveOnlineFavorite = onSaveOnlineFavorite,
+                onlineSavingKeys = onlineSavingKeys,
+                onlinePlaylists = onlinePlaylists,
+                downloadedOnlineKeys = downloadedOnlineKeys,
+                isActive = isActive,
+                onPlayOnlineQueue = onPlayOnlineQueue,
+                onCreateOnlinePlaylist = onCreateOnlinePlaylist,
+                onRenameOnlinePlaylist = onRenameOnlinePlaylist,
+                onDeleteOnlinePlaylist = onDeleteOnlinePlaylist,
+                onAddToOnlinePlaylist = onAddToOnlinePlaylist,
+                onRemoveFromOnlinePlaylist = onRemoveFromOnlinePlaylist,
+                onGoOnline = onGoOnline
             )
         } else {
             val playlistTracks = selected.trackIds.mapNotNull(trackById::get)
@@ -261,8 +306,106 @@ fun PlaylistsScreen(
     }
 }
 
+private enum class PlaylistShelfMode(val label: String) {
+    LOCAL("本地歌单"),
+    ONLINE("在线收藏")
+}
+
 @Composable
 private fun PlaylistOverview(
+    playlists: List<Playlist>,
+    trackById: Map<String, Track>,
+    player: PlayerUiSnapshot,
+    onCreate: () -> Unit,
+    onOpen: (Playlist) -> Unit,
+    onRename: (Playlist) -> Unit,
+    onDelete: (Playlist) -> Unit,
+    shelfMode: PlaylistShelfMode,
+    onShelfModeChange: (PlaylistShelfMode) -> Unit,
+    onlineFavorites: List<OnlineFavorite>,
+    onPlayOnlineFavorite: (OnlineFavorite) -> Unit,
+    onPlayAllOnlineFavorites: (List<OnlineFavorite>) -> Unit,
+    onRemoveOnlineFavorite: (OnlineFavorite) -> Unit,
+    onSaveOnlineFavorite: (OnlineFavorite) -> Unit,
+    onlineSavingKeys: Set<String>,
+    onlinePlaylists: List<Playlist>,
+    downloadedOnlineKeys: Set<String>,
+    isActive: Boolean,
+    onPlayOnlineQueue: (List<OnlineFavorite>, String) -> Unit,
+    onCreateOnlinePlaylist: (String) -> Playlist?,
+    onRenameOnlinePlaylist: (String, String) -> Unit,
+    onDeleteOnlinePlaylist: (String) -> Unit,
+    onAddToOnlinePlaylist: (String, List<String>) -> Unit,
+    onRemoveFromOnlinePlaylist: (String, String) -> Unit,
+    onGoOnline: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+    ) {
+        PlaylistShelfSwitch(
+            selected = shelfMode,
+            onSelect = onShelfModeChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp)
+        )
+        AnimatedContent(
+            targetState = shelfMode,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            transitionSpec = {
+                val toOnline = targetState == PlaylistShelfMode.ONLINE
+                (
+                    fadeIn(tween(230)) + slideInHorizontally(
+                        tween(320, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    ) { if (toOnline) it / 10 else -it / 10 }
+                    ).togetherWith(
+                        fadeOut(tween(160)) + slideOutHorizontally(tween(260)) {
+                            if (toOnline) -it / 14 else it / 14
+                        }
+                    )
+            },
+            label = "playlistShelf"
+        ) { mode ->
+            if (mode == PlaylistShelfMode.LOCAL) {
+                LocalPlaylistList(
+                    playlists = playlists,
+                    trackById = trackById,
+                    onCreate = onCreate,
+                    onOpen = onOpen,
+                    onRename = onRename,
+                    onDelete = onDelete
+                )
+            } else {
+                OnlineFavoriteList(
+                    favorites = onlineFavorites,
+                    playlists = onlinePlaylists,
+                    player = player,
+                    savedAndDownloadedKeys = downloadedOnlineKeys,
+                    savingKeys = onlineSavingKeys,
+                    isActive = isActive,
+                    onPlay = onPlayOnlineFavorite,
+                    onPlayQueue = onPlayOnlineQueue,
+                    onPlayAll = onPlayAllOnlineFavorites,
+                    onRemove = onRemoveOnlineFavorite,
+                    onSave = onSaveOnlineFavorite,
+                    onAddToPlaylist = onAddToOnlinePlaylist,
+                    onCreatePlaylist = onCreateOnlinePlaylist,
+                    onRenamePlaylist = onRenameOnlinePlaylist,
+                    onDeletePlaylist = onDeleteOnlinePlaylist,
+                    onRemoveFromPlaylist = onRemoveFromOnlinePlaylist,
+                    onGoOnline = onGoOnline
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalPlaylistList(
     playlists: List<Playlist>,
     trackById: Map<String, Track>,
     onCreate: () -> Unit,
@@ -271,10 +414,8 @@ private fun PlaylistOverview(
     onDelete: (Playlist) -> Unit
 ) {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item(key = "playlist-header") {
@@ -358,6 +499,1271 @@ private fun PlaylistOverview(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun OnlineFavoriteList(
+    favorites: List<OnlineFavorite>,
+    playlists: List<Playlist>,
+    player: PlayerUiSnapshot,
+    savedAndDownloadedKeys: Set<String>,
+    savingKeys: Set<String>,
+    isActive: Boolean,
+    onPlay: (OnlineFavorite) -> Unit,
+    onPlayQueue: (List<OnlineFavorite>, String) -> Unit,
+    onPlayAll: (List<OnlineFavorite>) -> Unit,
+    onRemove: (OnlineFavorite) -> Unit,
+    onSave: (OnlineFavorite) -> Unit,
+    onAddToPlaylist: (String, List<String>) -> Unit,
+    onCreatePlaylist: (String) -> Playlist?,
+    onRenamePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onRemoveFromPlaylist: (String, String) -> Unit,
+    onGoOnline: () -> Unit
+) {
+    val favoritesByKey = remember(favorites) { favorites.associateBy { it.key } }
+    var openedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var createDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickerFavoriteKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingAddKey by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val openedPlaylist = playlists.firstOrNull { it.id == openedPlaylistId }
+    val renameTarget = playlists.firstOrNull { it.id == renameTargetId }
+    val deleteTarget = playlists.firstOrNull { it.id == deleteTargetId }
+
+    LaunchedEffect(playlists, openedPlaylistId) {
+        if (openedPlaylistId != null && openedPlaylist == null) {
+            openedPlaylistId = null
+        }
+    }
+    BackHandler(enabled = isActive && openedPlaylistId != null) {
+        openedPlaylistId = null
+    }
+
+    AnimatedContent(
+        targetState = openedPlaylistId,
+        modifier = Modifier.fillMaxSize(),
+        transitionSpec = {
+            if (targetState != null) {
+                (
+                    slideInHorizontally(
+                        tween(320, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    ) { it / 8 } + fadeIn(tween(220))
+                    ).togetherWith(fadeOut(tween(140)))
+            } else {
+                (
+                    slideInHorizontally(tween(280)) { -it / 9 } + fadeIn(tween(220))
+                    ).togetherWith(fadeOut(tween(130)))
+            }
+        },
+        label = "onlinePlaylistNavigation"
+    ) { id ->
+        val playlist = playlists.firstOrNull { it.id == id }
+        if (playlist == null) {
+            OnlineShelf(
+                favorites = favorites,
+                playlists = playlists,
+                favoritesByKey = favoritesByKey,
+                player = player,
+                downloadedKeys = savedAndDownloadedKeys,
+                savingKeys = savingKeys,
+                onPlay = onPlay,
+                onPlayAll = onPlayAll,
+                onRemove = onRemove,
+                onSave = onSave,
+                onAddToPlaylist = { favorite -> pickerFavoriteKey = favorite.key },
+                onOpenPlaylist = { openedPlaylistId = it.id },
+                onCreatePlaylist = { createDialogOpen = true },
+                onRenamePlaylist = { renameTargetId = it.id },
+                onDeletePlaylist = { deleteTargetId = it.id },
+                onGoOnline = onGoOnline
+            )
+        } else {
+            val playlistFavorites = playlist.trackIds.mapNotNull(favoritesByKey::get)
+            OnlinePlaylistDetail(
+                playlist = playlist,
+                tracks = playlistFavorites,
+                player = player,
+                downloadedKeys = savedAndDownloadedKeys,
+                savingKeys = savingKeys,
+                onBack = { openedPlaylistId = null },
+                onPlayAll = { first -> onPlayQueue(playlistFavorites, first.key) },
+                onPlayOne = { favorite -> onPlayQueue(playlistFavorites, favorite.key) },
+                onSave = onSave,
+                onRemoveFromPlaylist = { favorite ->
+                    onRemoveFromPlaylist(playlist.id, favorite.key)
+                },
+                onRename = { renameTargetId = playlist.id },
+                onDelete = { deleteTargetId = playlist.id }
+            )
+        }
+    }
+
+    if (createDialogOpen) {
+        PlaylistNameDialog(
+            title = "新建在线歌单",
+            initialName = "",
+            hint = "给在线歌单起一个名字",
+            confirmLabel = "创建",
+            onDismiss = {
+                createDialogOpen = false
+                pendingAddKey = null
+            },
+            onConfirm = { name ->
+                val created = onCreatePlaylist(name)
+                createDialogOpen = false
+                val key = pendingAddKey
+                pendingAddKey = null
+                if (created != null && key != null) {
+                    onAddToPlaylist(created.id, listOf(key))
+                }
+            }
+        )
+    }
+
+    if (renameTarget != null) {
+        PlaylistNameDialog(
+            title = "重命名在线歌单",
+            initialName = renameTarget.name,
+            hint = "新的歌单名称",
+            confirmLabel = "保存",
+            onDismiss = { renameTargetId = null },
+            onConfirm = { name ->
+                onRenamePlaylist(renameTarget.id, name)
+                renameTargetId = null
+            }
+        )
+    }
+
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { deleteTargetId = null },
+            containerColor = Color(0xFF1A1424),
+            titleContentColor = CatCream,
+            textContentColor = CatTextSecondary,
+            title = {
+                Text(
+                    text = "删除在线歌单「${deleteTarget.name}」？",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Text(
+                    text = "只会删除这个在线歌单，收藏的歌曲仍然保留在「全部收藏」里。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    lineHeight = 21.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (openedPlaylistId == deleteTarget.id) openedPlaylistId = null
+                        onDeletePlaylist(deleteTarget.id)
+                        deleteTargetId = null
+                    }
+                ) {
+                    Text("删除", color = CatDanger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetId = null }) {
+                    Text("取消", color = CatTextSecondary)
+                }
+            }
+        )
+    }
+
+    val pickerKey = pickerFavoriteKey
+    if (pickerKey != null) {
+        OnlinePlaylistPickerSheet(
+            playlists = playlists,
+            onDismiss = { pickerFavoriteKey = null },
+            onPick = { playlist ->
+                pickerFavoriteKey = null
+                onAddToPlaylist(playlist.id, listOf(pickerKey))
+            },
+            onCreate = {
+                pickerFavoriteKey = null
+                pendingAddKey = pickerKey
+                createDialogOpen = true
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnlineShelf(
+    favorites: List<OnlineFavorite>,
+    playlists: List<Playlist>,
+    favoritesByKey: Map<String, OnlineFavorite>,
+    player: PlayerUiSnapshot,
+    downloadedKeys: Set<String>,
+    savingKeys: Set<String>,
+    onPlay: (OnlineFavorite) -> Unit,
+    onPlayAll: (List<OnlineFavorite>) -> Unit,
+    onRemove: (OnlineFavorite) -> Unit,
+    onSave: (OnlineFavorite) -> Unit,
+    onAddToPlaylist: (OnlineFavorite) -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onRenamePlaylist: (Playlist) -> Unit,
+    onDeletePlaylist: (Playlist) -> Unit,
+    onGoOnline: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (favorites.isEmpty() && playlists.isEmpty()) {
+            item(key = "empty-online-favorites") {
+                EmptyOnlineFavorites(onGoOnline = onGoOnline)
+            }
+            return@LazyColumn
+        }
+
+        if (favorites.isNotEmpty()) {
+            item(key = "online-hero") {
+                OnlinePlaylistHero(
+                    favorites = favorites,
+                    countText = "共 ${favorites.size} 首",
+                    onPlayAll = { onPlayAll(favorites) }
+                )
+            }
+        }
+
+        item(key = "online-playlist-header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "我的在线歌单",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CatCream
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "${playlists.size} 个",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CatTextTertiary
+                )
+                Spacer(Modifier.weight(1f))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(CatViolet.copy(alpha = 0.16f))
+                        .border(1.dp, CatViolet.copy(alpha = 0.30f), RoundedCornerShape(50))
+                        .bouncyClickable(pressScale = 0.94f, onClick = onCreatePlaylist)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = null,
+                        tint = CatCream,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "新建",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = CatCream
+                    )
+                }
+            }
+        }
+
+        item(key = "online-playlist-shelf") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(end = 4.dp)
+            ) {
+                item(key = "create-online-playlist") {
+                    OnlinePlaylistCreateCard(onClick = onCreatePlaylist)
+                }
+                items(playlists, key = { it.id }) { playlist ->
+                    OnlinePlaylistCard(
+                        playlist = playlist,
+                        favorites = playlist.trackIds.mapNotNull(favoritesByKey::get),
+                        onOpen = { onOpenPlaylist(playlist) },
+                        onRename = { onRenamePlaylist(playlist) },
+                        onDelete = { onDeletePlaylist(playlist) }
+                    )
+                }
+            }
+        }
+
+        item(key = "online-favorites-label") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = "全部收藏",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = CatCream
+                )
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    text = "${favorites.size} 首",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CatTextTertiary,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+            }
+        }
+
+        if (favorites.isEmpty()) {
+            item(key = "online-favorites-empty-hint") {
+                Text(
+                    text = "还没有收藏的歌曲，去「在线」页点爱心收藏吧。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CatTextSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 18.dp),
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            itemsIndexed(
+                items = favorites,
+                key = { _, favorite -> favorite.key }
+            ) { index, favorite ->
+                val isCurrent = player.currentMediaId == favorite.key
+                OnlineFavoriteRow(
+                    favorite = favorite,
+                    index = index,
+                    isCurrent = isCurrent,
+                    isPlaying = isCurrent && player.isPlaying,
+                    saving = favorite.key in savingKeys,
+                    downloaded = favorite.key in downloadedKeys,
+                    onClick = { onPlay(favorite) },
+                    onSave = { onSave(favorite) },
+                    onRemoveFavorite = { onRemove(favorite) },
+                    onAddToPlaylist = { onAddToPlaylist(favorite) }
+                )
+            }
+            item(key = "online-favorites-footer") {
+                Text(
+                    text = "点歌直接播放；右侧「下载」可把歌曲、封面和歌词存进音乐馆。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CatTextTertiary.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlinePlaylistDetail(
+    playlist: Playlist,
+    tracks: List<OnlineFavorite>,
+    player: PlayerUiSnapshot,
+    downloadedKeys: Set<String>,
+    savingKeys: Set<String>,
+    onBack: () -> Unit,
+    onPlayAll: (OnlineFavorite) -> Unit,
+    onPlayOne: (OnlineFavorite) -> Unit,
+    onSave: (OnlineFavorite) -> Unit,
+    onRemoveFromPlaylist: (OnlineFavorite) -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "online-detail-header") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .border(1.dp, Color.White.copy(alpha = 0.09f), CircleShape)
+                        .bouncyClickable(pressScale = 0.9f, onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_back),
+                        contentDescription = "返回在线收藏",
+                        tint = CatCream,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "ONLINE PLAYLIST",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 2.4.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = CatViolet
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    GradientTitle(
+                        text = playlist.name,
+                        style = MaterialTheme.typography.headlineMedium,
+                        colors = listOf(CatCream, CatPeach, CatViolet)
+                    )
+                }
+                Box {
+                    var menuOpen by remember(playlist.id) { mutableStateOf(false) }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .bouncyClickable(pressScale = 0.86f) { menuOpen = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_more),
+                            contentDescription = "在线歌单选项",
+                            tint = CatTextTertiary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    GlassDropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false }
+                    ) {
+                        PlaylistTrackMenuItem(
+                            iconRes = R.drawable.ic_edit,
+                            label = "重命名",
+                            tint = CatViolet
+                        ) {
+                            menuOpen = false
+                            onRename()
+                        }
+                        PlaylistTrackMenuItem(
+                            iconRes = R.drawable.ic_delete,
+                            label = "删除歌单",
+                            tint = CatDanger
+                        ) {
+                            menuOpen = false
+                            onDelete()
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "online-detail-hero") {
+            OnlinePlaylistHero(
+                favorites = tracks,
+                countText = "${tracks.size} 首 · 在线播放",
+                onPlayAll = { tracks.firstOrNull()?.let(onPlayAll) },
+                enabled = tracks.isNotEmpty()
+            )
+        }
+
+        if (tracks.isEmpty()) {
+            item(key = "online-detail-empty") {
+                Text(
+                    text = "这个在线歌单还是空的。在「全部收藏」的歌曲菜单里选择「加入在线歌单」即可。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CatTextSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 26.dp),
+                    textAlign = TextAlign.Center,
+                    lineHeight = 22.sp
+                )
+            }
+        } else {
+            itemsIndexed(
+                items = tracks,
+                key = { _, favorite -> favorite.key }
+            ) { index, favorite ->
+                val isCurrent = player.currentMediaId == favorite.key
+                OnlineFavoriteRow(
+                    favorite = favorite,
+                    index = index,
+                    isCurrent = isCurrent,
+                    isPlaying = isCurrent && player.isPlaying,
+                    saving = favorite.key in savingKeys,
+                    downloaded = favorite.key in downloadedKeys,
+                    onClick = { onPlayOne(favorite) },
+                    onSave = { onSave(favorite) },
+                    onRemoveFromPlaylist = { onRemoveFromPlaylist(favorite) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlinePlaylistCreateCard(onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .width(112.dp)
+            .height(132.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White.copy(alpha = 0.035f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
+            .bouncyClickable(pressScale = 0.96f, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(CatViolet.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add),
+                    contentDescription = null,
+                    tint = CatCream,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.height(9.dp))
+            Text(
+                text = "新建歌单",
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                color = CatCream
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnlinePlaylistCard(
+    playlist: Playlist,
+    favorites: List<OnlineFavorite>,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val palette = remember(playlist.id) { coverPalette(playlist.id) }
+    Box(
+        modifier = Modifier
+            .width(146.dp)
+            .height(132.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        palette.first().copy(alpha = 0.55f),
+                        palette.last().copy(alpha = 0.30f)
+                    )
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
+            .bouncyClickable(pressScale = 0.97f, onClick = onOpen)
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().height(78.dp)) {
+                OnlineFavoriteMosaic(
+                    favorites = favorites,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 2.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = playlist.name,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = CatCream,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${favorites.size} 首",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                        color = CatTextTertiary
+                    )
+                }
+                Box {
+                    var menuOpen by remember(playlist.id) { mutableStateOf(false) }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .bouncyClickable(pressScale = 0.82f) { menuOpen = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_more),
+                            contentDescription = "在线歌单选项",
+                            tint = CatCream.copy(alpha = 0.75f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    GlassDropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false }
+                    ) {
+                        PlaylistTrackMenuItem(
+                            iconRes = R.drawable.ic_edit,
+                            label = "重命名",
+                            tint = CatViolet
+                        ) {
+                            menuOpen = false
+                            onRename()
+                        }
+                        PlaylistTrackMenuItem(
+                            iconRes = R.drawable.ic_delete,
+                            label = "删除歌单",
+                            tint = CatDanger
+                        ) {
+                            menuOpen = false
+                            onDelete()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlinePlaylistPickerSheet(
+    playlists: List<Playlist>,
+    onDismiss: () -> Unit,
+    onPick: (Playlist) -> Unit,
+    onCreate: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF141018),
+        contentColor = CatCream,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.18f)) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
+        ) {
+            Text(
+                text = "加入在线歌单",
+                style = MaterialTheme.typography.titleLarge,
+                color = CatCream
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CatViolet.copy(alpha = 0.12f))
+                    .border(1.dp, CatViolet.copy(alpha = 0.26f), RoundedCornerShape(18.dp))
+                    .bouncyClickable(pressScale = 0.98f, onClick = onCreate)
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add),
+                    contentDescription = null,
+                    tint = CatCream,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "新建在线歌单",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CatCream
+                )
+            }
+            if (playlists.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                playlists.forEach { playlist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .bouncyClickable(pressScale = 0.985f) { onPick(playlist) }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_playlist),
+                            contentDescription = null,
+                            tint = CatViolet,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = playlist.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CatCream,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${playlist.trackIds.size} 首",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CatTextTertiary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlinePlaylistHero(
+    favorites: List<OnlineFavorite>,
+    countText: String,
+    onPlayAll: () -> Unit,
+    enabled: Boolean = true
+) {
+    LiquidGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        contentPadding = PaddingValues(14.dp),
+        borderColors = listOf(
+            CatViolet.copy(alpha = 0.38f),
+            GlassBorderBright,
+            GlassBorder
+        )
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OnlineFavoriteMosaic(
+                favorites = favorites,
+                modifier = Modifier.size(58.dp)
+            )
+            Spacer(Modifier.width(13.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = countText,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CatCream
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (enabled) {
+                        "点击直接播放 · 可保存到音乐馆"
+                    } else {
+                        "这个在线歌单还没有歌曲"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CatTextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (enabled) {
+                            Brush.linearGradient(
+                                listOf(
+                                    CatViolet.copy(alpha = 0.34f),
+                                    CatPeach.copy(alpha = 0.22f)
+                                )
+                            )
+                        } else {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.05f),
+                                    Color.White.copy(alpha = 0.03f)
+                                )
+                            )
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (enabled) {
+                            CatViolet.copy(alpha = 0.30f)
+                        } else {
+                            Color.White.copy(alpha = 0.08f)
+                        },
+                        RoundedCornerShape(50)
+                    )
+                    .then(
+                        if (enabled) {
+                            Modifier.bouncyClickable(pressScale = 0.94f, onClick = onPlayAll)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_play),
+                    contentDescription = null,
+                    tint = if (enabled) CatCream else CatTextTertiary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "播放全部",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (enabled) CatCream else CatTextTertiary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistShelfSwitch(
+    selected: PlaylistShelfMode,
+    onSelect: (PlaylistShelfMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LiquidGlassSurface(
+        modifier = modifier.height(46.dp),
+        shape = RoundedCornerShape(50),
+        contentPadding = PaddingValues(4.dp),
+        borderColors = listOf(
+            CatViolet.copy(alpha = 0.28f),
+            GlassBorder,
+            GlassBorder
+        )
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val optionWidth = (maxWidth - 4.dp) / 2
+        val indicatorOffset by animateDpAsState(
+            targetValue = if (selected == PlaylistShelfMode.LOCAL) 0.dp else optionWidth + 4.dp,
+            animationSpec = tween(
+                durationMillis = 320,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing
+            ),
+            label = "shelfIndicator"
+        )
+        Box(
+            Modifier
+                .offset(x = indicatorOffset)
+                .width(optionWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(50))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            CatViolet.copy(alpha = 0.30f),
+                            CatPeach.copy(alpha = 0.18f)
+                        )
+                    )
+                )
+                .border(1.dp, CatViolet.copy(alpha = 0.30f), RoundedCornerShape(50))
+        )
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            PlaylistShelfMode.entries.forEach { mode ->
+                val active = mode == selected
+                val color by animateColorAsState(
+                    targetValue = if (active) CatCream else CatTextTertiary,
+                    animationSpec = tween(220),
+                    label = "shelfLabel"
+                )
+                Box(
+                    modifier = Modifier
+                        .width(optionWidth)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(50))
+                        .bouncyClickable(pressScale = 0.97f) { onSelect(mode) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            letterSpacing = 0.4.sp
+                        ),
+                        color = color
+                    )
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun OnlineFavoriteRow(
+    favorite: OnlineFavorite,
+    index: Int,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    saving: Boolean,
+    downloaded: Boolean,
+    onClick: () -> Unit,
+    onSave: () -> Unit,
+    onRemoveFavorite: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null
+) {
+    val palette = remember(favorite.key) { coverPalette(favorite.key) }
+    var menuOpen by remember(favorite.key) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(19.dp))
+            .background(
+                if (isCurrent) {
+                    Brush.linearGradient(
+                        listOf(CatViolet.copy(alpha = 0.12f), palette.last().copy(alpha = 0.05f))
+                    )
+                } else {
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.025f),
+                            Color.White.copy(alpha = 0.012f)
+                        )
+                    )
+                }
+            )
+            .bouncyClickable(pressScale = 0.985f, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = (index + 1).toString().padStart(2, '0'),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = if (isCurrent) palette.last() else CatTextTertiary,
+            modifier = Modifier.width(26.dp)
+        )
+        Box {
+            CoverArt(
+                artworkFile = null,
+                artworkUrl = favorite.coverUrl,
+                seed = favorite.key,
+                cornerRadius = 13.dp,
+                modifier = Modifier.size(48.dp)
+            )
+            if (isCurrent) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                        .size(15.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD9110E18)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    EqualizerBars(
+                        active = isPlaying,
+                        color = palette.last(),
+                        modifier = Modifier.size(8.dp, 7.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = favorite.title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Medium
+                ),
+                color = CatCream,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = buildString {
+                    append(favorite.artist)
+                    if (favorite.durationMs > 0L) {
+                        append(" · ")
+                        append(formatSongDuration(favorite.durationMs))
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = CatTextTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(
+                    if (downloaded) {
+                        Color.White.copy(alpha = 0.05f)
+                    } else {
+                        CatMint.copy(alpha = 0.12f)
+                    }
+                )
+                .border(
+                    1.dp,
+                    if (downloaded) {
+                        Color.White.copy(alpha = 0.08f)
+                    } else {
+                        CatMint.copy(alpha = 0.28f)
+                    },
+                    RoundedCornerShape(50)
+                )
+                .then(
+                    if (!downloaded && !saving) {
+                        Modifier.bouncyClickable(pressScale = 0.92f, onClick = onSave)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when {
+                saving -> CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    color = CatMint,
+                    strokeWidth = 1.6.dp
+                )
+
+                downloaded -> Icon(
+                    painter = painterResource(R.drawable.ic_check),
+                    contentDescription = null,
+                    tint = CatTextTertiary,
+                    modifier = Modifier.size(13.dp)
+                )
+
+                else -> Icon(
+                    painter = painterResource(R.drawable.ic_arrow_down),
+                    contentDescription = null,
+                    tint = CatMint,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = when {
+                    saving -> "下载中"
+                    downloaded -> "已存"
+                    else -> "下载"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = when {
+                    saving -> CatMint
+                    downloaded -> CatTextTertiary
+                    else -> CatMint
+                }
+            )
+        }
+        if (onRemoveFavorite != null || onAddToPlaylist != null || onRemoveFromPlaylist != null) {
+            Box {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .bouncyClickable(pressScale = 0.82f) { menuOpen = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_more),
+                        contentDescription = "歌曲选项",
+                        tint = CatTextTertiary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                GlassDropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false }
+                ) {
+                    PlaylistTrackMenuItem(
+                        iconRes = R.drawable.ic_arrow_down,
+                        label = "保存到音乐馆",
+                        tint = CatMint,
+                        enabled = !downloaded && !saving
+                    ) {
+                        menuOpen = false
+                        onSave()
+                    }
+                    if (onAddToPlaylist != null) {
+                        PlaylistTrackMenuItem(
+                            iconRes = R.drawable.ic_playlist,
+                            label = "加入在线歌单",
+                            tint = CatViolet
+                        ) {
+                            menuOpen = false
+                            onAddToPlaylist()
+                        }
+                    }
+                    if (onRemoveFromPlaylist != null) {
+                        PlaylistTrackMenuItem(
+                            iconRes = R.drawable.ic_delete,
+                            label = "移出歌单",
+                            tint = CatPeach
+                        ) {
+                            menuOpen = false
+                            onRemoveFromPlaylist()
+                        }
+                    }
+                    if (onRemoveFavorite != null) {
+                        PlaylistTrackMenuItem(
+                            iconRes = R.drawable.ic_heart,
+                            label = "取消收藏",
+                            tint = CatViolet
+                        ) {
+                            menuOpen = false
+                            onRemoveFavorite()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineFavoriteMosaic(
+    favorites: List<OnlineFavorite>,
+    modifier: Modifier = Modifier
+) {
+    val palette = remember(favorites.firstOrNull()?.key) {
+        coverPalette(favorites.firstOrNull()?.key ?: "online-favorites")
+    }
+    val cells = favorites.take(4)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        palette.first().copy(alpha = 0.75f),
+                        palette.last().copy(alpha = 0.45f)
+                    )
+                )
+            )
+    ) {
+        when (cells.size) {
+            0 -> Icon(
+                painter = painterResource(R.drawable.ic_heart),
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(24.dp)
+            )
+
+            1 -> OnlineMosaicCell(cells[0], Modifier.fillMaxSize())
+
+            2 -> Row(Modifier.fillMaxSize()) {
+                OnlineMosaicCell(cells[0], Modifier.weight(1f).fillMaxHeight())
+                OnlineMosaicCell(cells[1], Modifier.weight(1f).fillMaxHeight())
+            }
+
+            3 -> Row(Modifier.fillMaxSize()) {
+                OnlineMosaicCell(cells[0], Modifier.weight(1f).fillMaxHeight())
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    OnlineMosaicCell(cells[1], Modifier.weight(1f).fillMaxWidth())
+                    OnlineMosaicCell(cells[2], Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+
+            else -> Column(Modifier.fillMaxSize()) {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    OnlineMosaicCell(cells[0], Modifier.weight(1f).fillMaxHeight())
+                    OnlineMosaicCell(cells[1], Modifier.weight(1f).fillMaxHeight())
+                }
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    OnlineMosaicCell(cells[2], Modifier.weight(1f).fillMaxHeight())
+                    OnlineMosaicCell(cells[3], Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineMosaicCell(favorite: OnlineFavorite, modifier: Modifier = Modifier) {
+    CoverArt(
+        artworkFile = null,
+        artworkUrl = favorite.coverUrl,
+        seed = favorite.key,
+        cornerRadius = 0.dp,
+        showBorder = false,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun EmptyOnlineFavorites(onGoOnline: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 22.dp, bottom = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier.size(150.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                Modifier
+                    .size(104.dp)
+                    .rotate(8f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(CatViolet.copy(alpha = 0.24f), Color.White.copy(alpha = 0.04f))
+                        )
+                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_heart),
+                    contentDescription = null,
+                    tint = CatCream.copy(alpha = 0.85f),
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+        }
+        Text(
+            text = "还没有收藏的在线歌曲",
+            style = MaterialTheme.typography.headlineMedium,
+            color = CatCream
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "在「在线」搜到喜欢的歌，点右侧爱心收藏。\n以后从这里直接在线播放，不用先下载。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = CatTextSecondary,
+            textAlign = TextAlign.Center,
+            lineHeight = 22.sp
+        )
+        Spacer(Modifier.height(20.dp))
+        GradientCtaButton(
+            text = "去在线找歌",
+            iconRes = R.drawable.ic_online,
+            onClick = onGoOnline
+        )
     }
 }
 

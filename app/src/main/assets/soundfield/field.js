@@ -1,9 +1,10 @@
 /*
  * CatMusic sound field — an original WebGL stage for the full-screen lyric page.
  *
- * Two effects share one canvas and one palette:
+ * Three effects share one canvas and one palette:
  *   orbit — roughly ten thousand cover-coloured points in even latitude rings.
  *   tide  — a perspective lattice of light ribbons that ripples with the low end.
+ *   vinyl — a cover-coloured particle record that turns at a constant speed.
  *
  * The renderer has no third-party scene, shader or geometry code. It receives
  * only local audio bands, an accent colour and a tiny cover preview through the
@@ -17,6 +18,7 @@
 
   const EFFECT_ORBIT = "orbit";
   const EFFECT_TIDE = "tide";
+  const EFFECT_VINYL = "vinyl";
   const STORAGE_EFFECT = "catmusic.soundfield.effect.v2";
   const STORAGE_LEGACY_EFFECT = "catmusic.soundfield.effect.v1";
   const STORAGE_VIEW = "catmusic.soundfield.view.v2.";
@@ -125,7 +127,8 @@
   function readEffect() {
     try {
       const saved = window.localStorage.getItem(STORAGE_EFFECT);
-      if (saved === EFFECT_ORBIT || saved === EFFECT_TIDE) return saved;
+      if (saved === EFFECT_ORBIT || saved === EFFECT_TIDE ||
+        saved === EFFECT_VINYL) return saved;
       const legacy = window.localStorage.getItem(STORAGE_LEGACY_EFFECT);
       if (legacy === "terrain") return EFFECT_TIDE;
       if (legacy === "particles") return EFFECT_ORBIT;
@@ -183,6 +186,8 @@
     glUnavailable: false,
     orbData: null,
     orbCount: 0,
+    vinylData: null,
+    vinylCount: 0,
     tideLines: null,
     tideLineCount: 0,
     tidePoints: null,
@@ -220,8 +225,10 @@
     landscape: false,
     views: {
       orbit: readView(EFFECT_ORBIT),
-      tide: readView(EFFECT_TIDE)
+      tide: readView(EFFECT_TIDE),
+      vinyl: readView(EFFECT_VINYL)
     },
+    vinylSpin: 0,
     orbitSpin: 0,
     orbitYawVelocity: 0,
     lastOrbitDragAt: -10,
@@ -238,6 +245,7 @@
     visible: !document.hidden,
     manualHidden: false,
     dirtyOrb: true,
+    dirtyVinyl: true,
     dirtyTide: true
   };
 
@@ -360,6 +368,53 @@
         alpha = vAlpha * halo;
       }
       gl_FragColor = vec4(color, alpha);
+    }
+  `;
+
+  const VINYL_VERTEX = `
+    precision highp float;
+    attribute vec3 aPosition;
+    attribute vec3 aColor;
+    attribute vec3 aSeed;
+    attribute float aSize;
+    attribute float aKind;
+
+    uniform vec2 uResolution;
+    uniform vec2 uCenter;
+    uniform float uRadius;
+    uniform float uDpr;
+    uniform float uAngle;
+
+    varying mediump vec3 vColor;
+    varying mediump float vAlpha;
+    varying mediump float vKind;
+
+    void main() {
+      vec2 p = aPosition.xy;
+      float c = cos(uAngle);
+      float s = sin(uAngle);
+      vec2 rotated = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+      vec2 screen = uCenter + vec2(rotated.x, -rotated.y) * uRadius;
+      gl_Position = vec4(screen.x / uResolution.x * 2.0 - 1.0,
+                         1.0 - screen.y / uResolution.y * 2.0, 0.0, 1.0);
+
+      float radius = length(p);
+      // A fixed studio highlight makes the rotation of the cover-coloured
+      // grooves legible. It is not fed by audio, so the record never pulses.
+      vec2 light = rotated - vec2(0.34, 0.38);
+      float sheen = exp(-dot(light, light) * 4.4);
+      float rim = smoothstep(0.86, 1.0, radius);
+      float centerFade = smoothstep(0.055, 0.10, radius);
+      vec3 color = aColor * (1.14 + sheen * 0.46 + rim * 0.18);
+      if (aKind > 0.5) color = mix(color, vec3(1.0, 0.93, 0.84), 0.52);
+      vColor = color;
+      vAlpha = (0.62 + sheen * 0.24 + rim * 0.20) * centerFade;
+      vKind = aKind;
+      gl_PointSize = clamp(
+        aSize * uDpr * (1.0 + sheen * 0.30 + rim * 0.22),
+        1.0,
+        22.0 * uDpr
+      );
     }
   `;
 
@@ -496,6 +551,9 @@
     uniform float uLevel;
     uniform float uBurst;
     uniform float uTime;
+    uniform float uVinylMode;
+    uniform vec2 uVinylCenter;
+    uniform float uVinylRadius;
 
     float hash21(vec2 p) {
       p = fract(p * vec2(123.34, 456.21));
@@ -521,6 +579,33 @@
       color += uMid * exp(-dot(offset, offset) * 2.2) * 0.075;
       offset = q - vec2(-0.88, -0.34);
       color += uBottom * exp(-dot(offset, offset) * 3.0) * 0.11;
+
+      if (uVinylMode > 0.5) {
+        vec2 disc = (vUv - uVinylCenter) * vec2(uAspect, 1.0);
+        float discR = length(disc) / max(uVinylRadius, 0.0001);
+        float inside = 1.0 - smoothstep(0.985, 1.005, discR);
+        // Give the particle grooves a quiet black platter to sit on, with one
+        // thin accent rim so the disc reads as a physical record.
+        color = mix(color, color * 0.38 + vec3(0.012, 0.009, 0.014), inside * 0.92);
+        float grooves = smoothstep(0.35, 1.0, discR) *
+          (0.5 + 0.5 * sin(discR * 195.0));
+        color += uAccent * grooves * 0.042;
+        float label = 1.0 - smoothstep(0.30, 0.345, discR);
+        vec3 labelColor = mix(
+          uAccent * 0.46 + vec3(0.13, 0.10, 0.08),
+          vec3(0.34, 0.25, 0.18),
+          0.42
+        );
+        color = mix(color, labelColor, label * 0.88);
+        float labelRim = smoothstep(0.322, 0.334, discR) *
+          (1.0 - smoothstep(0.342, 0.354, discR));
+        color += uAccent * labelRim * 0.42 + vec3(0.04) * labelRim;
+        float hole = 1.0 - smoothstep(0.055, 0.074, discR);
+        color = mix(color, vec3(0.002, 0.002, 0.003), hole);
+        float rim = smoothstep(0.955, 0.986, discR) *
+          (1.0 - smoothstep(0.986, 1.004, discR));
+        color += uAccent * rim * 0.16;
+      }
 
       float vignette = 1.0 - smoothstep(0.34, 1.52, r);
       color *= mix(0.27, 1.0, vignette);
@@ -611,6 +696,7 @@
     );
     setFallbackBackground();
     buildOrb();
+    buildVinyl();
     buildTide();
   }
 
@@ -640,6 +726,7 @@
     if (!state.pixels) {
       rebuildPaletteFromAccent();
       buildOrb();
+      buildVinyl();
       buildTide();
     }
   }
@@ -689,6 +776,7 @@
       state.pixels = null;
       rebuildPaletteFromAccent();
       buildOrb();
+      buildVinyl();
       buildTide();
       return;
     }
@@ -716,6 +804,7 @@
         state.pixels = null;
         rebuildPaletteFromAccent();
         buildOrb();
+        buildVinyl();
         buildTide();
         return;
       }
@@ -731,6 +820,7 @@
       state.pixels = null;
       rebuildPaletteFromAccent();
       buildOrb();
+      buildVinyl();
       buildTide();
     };
     image.src = data;
@@ -797,6 +887,106 @@
     state.orbData = data;
     state.orbCount = count;
     state.dirtyOrb = true;
+  }
+
+  /**
+   * A cover-coloured phonograph record made from a regular polar lattice.
+   * There are no random points and no audio uniforms in its shader: the disc
+   * only turns at a constant speed. Every particle keeps the same size, so the
+   * grooves read as clean concentric rings instead of a noisy cloud.
+   */
+  function buildVinyl() {
+    const rings = Math.max(30, Math.round(config.orbRings * 0.72));
+    const inner = 0.12;
+    const data = [];
+    let pointIndex = 0;
+
+    for (let ring = 0; ring < rings; ring++) {
+      const t = rings <= 1 ? 0 : ring / (rings - 1);
+      const radius = mix(inner, 1.0, t);
+      const segments = Math.max(
+        24,
+        Math.round(config.orbMeridians * radius * 1.45 / 2) * 2
+      );
+      const thetaOffset = (ring % 2) * 0.5;
+      const label = radius < 0.33;
+      const labelEdge = Math.abs(radius - 0.33) < 0.018;
+      const outerRim = radius > 0.985;
+      const ringShade = label
+        ? 1.16
+        : (ring % 5 === 0 ? 0.94 : 0.82);
+
+      for (let segment = 0; segment < segments; segment++) {
+        const theta = ((segment + thetaOffset) / segments) * TAU;
+        const x = Math.cos(theta) * radius;
+        const y = Math.sin(theta) * radius;
+
+        // Crop the cover into the record instead of wrapping it around a
+        // sphere. This keeps the label and grooves legible at a glance.
+        const u = 0.5 + Math.cos(theta) * radius * 0.5;
+        const v = 0.5 - Math.sin(theta) * radius * 0.5;
+        let color = sampleCover(u, v);
+        if (!color) {
+          color = mixColor(
+            state.accent,
+            [255, 232, 208],
+            label ? 0.42 : 0.16
+          );
+        }
+        const average = (color[0] + color[1] + color[2]) / 3;
+        const gain = average < 48 ? 1.55 : average < 96 ? 1.28 : 1.06;
+        let r = average + (color[0] - average) * 1.22;
+        let g = average + (color[1] - average) * 1.22;
+        let b = average + (color[2] - average) * 1.22;
+        r = clamp(r * gain * ringShade + 16, 0, 255);
+        g = clamp(g * gain * ringShade + 14, 0, 255);
+        b = clamp(b * gain * ringShade + 15, 0, 255);
+
+        const marker = !label && !labelEdge && radius < 0.53 &&
+          (segment < 2);
+        if (label) {
+          const paper = mixColor([r, g, b], [255, 239, 220], 0.34);
+          r = paper[0];
+          g = paper[1];
+          b = paper[2];
+        }
+        if (labelEdge) {
+          const edge = mixColor([r, g, b], [255, 240, 219], 0.55);
+          r = edge[0];
+          g = edge[1];
+          b = edge[2];
+        } else if (outerRim) {
+          const edge = mixColor([r, g, b], [255, 232, 208], 0.42);
+          r = edge[0];
+          g = edge[1];
+          b = edge[2];
+        } else if (marker) {
+          const mark = mixColor([r, g, b], [255, 246, 230], 0.62);
+          r = mark[0];
+          g = mark[1];
+          b = mark[2];
+        }
+
+        data.push(
+          x,
+          y,
+          0,
+          clamp(r / 255, 0, 1),
+          clamp(g / 255, 0, 1),
+          clamp(b / 255, 0, 1),
+          hash01(pointIndex * 5.73 + 0.4) * 2 - 1,
+          hash01(pointIndex * 6.19 + 2.2) * 2 - 1,
+          hash01(pointIndex * 7.31 + 4.8) * 2 - 1,
+          labelEdge || outerRim ? 2.5 : (marker ? 2.7 : 2.0),
+          labelEdge || marker || outerRim ? 1 : 0
+        );
+        pointIndex++;
+      }
+    }
+
+    state.vinylData = new Float32Array(data);
+    state.vinylCount = pointIndex;
+    state.dirtyVinyl = true;
   }
 
   const TIDE_MIN_X = -3.35;
@@ -957,6 +1147,13 @@
         aColor: 1,
         aPhase: 2
       });
+      const vinyl = linkProgram(context, VINYL_VERTEX, ORB_FRAGMENT, {
+        aPosition: 0,
+        aColor: 1,
+        aSeed: 2,
+        aSize: 3,
+        aKind: 4
+      });
       const quadBuffer = context.createBuffer();
       context.bindBuffer(context.ARRAY_BUFFER, quadBuffer);
       context.bufferData(
@@ -965,6 +1162,7 @@
         context.STATIC_DRAW
       );
       const orbBuffer = context.createBuffer();
+      const vinylBuffer = context.createBuffer();
       const tideLineBuffer = context.createBuffer();
       const tidePointBuffer = context.createBuffer();
       const orbUniforms = uniformMap(context, orb, [
@@ -989,19 +1187,26 @@
         bg,
         orb,
         tide,
+        vinyl,
         bgUniforms: uniformMap(context, bg, [
           "uTop", "uMid", "uBottom", "uAccent", "uCenter", "uAspect",
-          "uLevel", "uBurst", "uTime"
+          "uLevel", "uBurst", "uTime", "uVinylMode", "uVinylCenter",
+          "uVinylRadius"
         ]),
         orbUniforms,
-        tideUniforms
+        tideUniforms,
+        vinylUniforms: uniformMap(context, vinyl, [
+          "uResolution", "uCenter", "uRadius", "uDpr", "uAngle"
+        ])
       };
       state.glBuffers = {
         quad: quadBuffer,
         orb: orbBuffer,
+        vinyl: vinylBuffer,
         tideLines: tideLineBuffer,
         tidePoints: tidePointBuffer,
         orbUploaded: false,
+        vinylUploaded: false,
         tideUploaded: false
       };
       context.disable(context.DEPTH_TEST);
@@ -1029,6 +1234,12 @@
       state.glBuffers.orbUploaded = true;
       state.dirtyOrb = false;
     }
+    if (state.dirtyVinyl && state.vinylData) {
+      context.bindBuffer(context.ARRAY_BUFFER, state.glBuffers.vinyl);
+      context.bufferData(context.ARRAY_BUFFER, state.vinylData, context.STATIC_DRAW);
+      state.glBuffers.vinylUploaded = true;
+      state.dirtyVinyl = false;
+    }
     if (state.dirtyTide && state.tideLines && state.tidePoints) {
       context.bindBuffer(context.ARRAY_BUFFER, state.glBuffers.tideLines);
       context.bufferData(context.ARRAY_BUFFER, state.tideLines, context.STATIC_DRAW);
@@ -1052,6 +1263,9 @@
       orbCenterX: width * (landscape ? 0.695 : 0.5),
       orbCenterY: height * (landscape ? 0.485 : 0.445),
       orbRadius: Math.min(width, height) * (landscape ? 0.455 : 0.355),
+      vinylCenterX: width * (landscape ? 0.695 : 0.5),
+      vinylCenterY: height * (landscape ? 0.485 : 0.445),
+      vinylRadius: Math.min(width, height) * (landscape ? 0.43 : 0.335),
       tideCenterX: width * (landscape ? 0.70 : 0.5),
       tideCenterY: height * (landscape ? 0.60 : 0.64),
       focal: landscape
@@ -1354,6 +1568,9 @@
         state.time > state.orbitAutoAt) {
         state.orbitSpin += dt * (0.042 + state.level * 0.10);
       }
+    } else if (state.effect === EFFECT_VINYL) {
+      // Constant platter speed. The record deliberately never reads audio.
+      state.vinylSpin += dt * 0.42;
     }
   }
 
@@ -1378,14 +1595,27 @@
     context.uniform3f(uniforms.uMid, mid[0], mid[1], mid[2]);
     context.uniform3f(uniforms.uBottom, bottom[0], bottom[1], bottom[2]);
     context.uniform3f(uniforms.uAccent, accent[0], accent[1], accent[2]);
-    const center = state.effect === EFFECT_ORBIT
-      ? [data.orbCenterX / state.width, 1 - data.orbCenterY / state.height]
-      : [data.tideCenterX / state.width, 1 - data.tideCenterY / state.height];
+    const center = state.effect === EFFECT_VINYL
+      ? [data.vinylCenterX / state.width, 1 - data.vinylCenterY / state.height]
+      : state.effect === EFFECT_ORBIT
+        ? [data.orbCenterX / state.width, 1 - data.orbCenterY / state.height]
+        : [data.tideCenterX / state.width, 1 - data.tideCenterY / state.height];
     context.uniform2f(uniforms.uCenter, center[0], center[1]);
     context.uniform1f(uniforms.uAspect, state.width / state.height);
     context.uniform1f(uniforms.uLevel, state.level);
     context.uniform1f(uniforms.uBurst, state.burst);
     context.uniform1f(uniforms.uTime, state.time);
+    const vinyl = state.effect === EFFECT_VINYL;
+    context.uniform1f(uniforms.uVinylMode, vinyl ? 1 : 0);
+    context.uniform2f(
+      uniforms.uVinylCenter,
+      data.vinylCenterX / state.width,
+      1 - data.vinylCenterY / state.height
+    );
+    context.uniform1f(
+      uniforms.uVinylRadius,
+      data.vinylRadius / Math.max(1, state.height)
+    );
     context.drawArrays(context.TRIANGLE_STRIP, 0, 4);
   }
 
@@ -1432,6 +1662,43 @@
       context.uniform1f(uniforms.bands[i], state.bands[i]);
     }
     context.drawArrays(context.POINTS, 0, state.orbCount);
+    context.disable(context.BLEND);
+  }
+
+  function drawVinyl() {
+    const context = state.gl;
+    const programs = state.glPrograms;
+    const buffers = state.glBuffers;
+    if (!context || !programs || !state.vinylCount) return;
+    if (!buffers.vinylUploaded) uploadDirty();
+    const data = layout();
+    context.enable(context.BLEND);
+    // Additive light keeps the sparse grooves luminous over the dark platter.
+    context.blendFunc(context.SRC_ALPHA, context.ONE);
+    context.useProgram(programs.vinyl);
+    context.bindBuffer(context.ARRAY_BUFFER, buffers.vinyl);
+    const stride = 11 * 4;
+    context.enableVertexAttribArray(0);
+    context.enableVertexAttribArray(1);
+    context.enableVertexAttribArray(2);
+    context.enableVertexAttribArray(3);
+    context.enableVertexAttribArray(4);
+    context.vertexAttribPointer(0, 3, context.FLOAT, false, stride, 0);
+    context.vertexAttribPointer(1, 3, context.FLOAT, false, stride, 3 * 4);
+    context.vertexAttribPointer(2, 3, context.FLOAT, false, stride, 6 * 4);
+    context.vertexAttribPointer(3, 1, context.FLOAT, false, stride, 9 * 4);
+    context.vertexAttribPointer(4, 1, context.FLOAT, false, stride, 10 * 4);
+    const uniforms = programs.vinylUniforms;
+    context.uniform2f(uniforms.uResolution, canvas.width, canvas.height);
+    context.uniform2f(
+      uniforms.uCenter,
+      data.vinylCenterX * state.dpr,
+      data.vinylCenterY * state.dpr
+    );
+    context.uniform1f(uniforms.uRadius, data.vinylRadius * state.dpr);
+    context.uniform1f(uniforms.uDpr, state.dpr);
+    context.uniform1f(uniforms.uAngle, state.vinylSpin);
+    context.drawArrays(context.POINTS, 0, state.vinylCount);
     context.disable(context.BLEND);
   }
 
@@ -1517,6 +1784,7 @@
     context.clear(context.COLOR_BUFFER_BIT);
     drawBackground();
     if (state.effect === EFFECT_ORBIT) drawOrb();
+    else if (state.effect === EFFECT_VINYL) drawVinyl();
     else drawTide();
   }
 
@@ -1576,7 +1844,9 @@
   /* ------------------------------------------------------------------ */
 
   function applyEffect(effect, persist) {
-    const next = effect === EFFECT_TIDE ? EFFECT_TIDE : EFFECT_ORBIT;
+    const next = effect === EFFECT_TIDE
+      ? EFFECT_TIDE
+      : (effect === EFFECT_VINYL ? EFFECT_VINYL : EFFECT_ORBIT);
     state.effect = next;
     state.pointers.clear();
     state.drag = null;
@@ -1584,6 +1854,7 @@
     state.pinchDistance = 0;
     if (next === EFFECT_ORBIT) state.orbitAutoAt = state.time + 2.4;
     document.body.classList.toggle("mode-tide", next === EFFECT_TIDE);
+    document.body.classList.toggle("mode-vinyl", next === EFFECT_VINYL);
     if (persist) saveEffect(next);
     resize();
     start();
@@ -1624,8 +1895,10 @@
   function init() {
     rebuildPaletteFromAccent();
     buildOrb();
+    buildVinyl();
     buildTide();
     document.body.classList.toggle("mode-tide", state.effect === EFFECT_TIDE);
+    document.body.classList.toggle("mode-vinyl", state.effect === EFFECT_VINYL);
     resize();
     state.orbitAutoAt = state.time + 2.4;
     if (!initWebgl()) {
@@ -1709,6 +1982,7 @@
       quality: qualityKey,
       renderer: state.glPrograms ? "webgl" : "fallback",
       orbParticles: state.orbCount,
+      vinylParticles: state.vinylCount,
       tideLineVertices: state.tideLineCount,
       tidePoints: state.tidePointCount,
       targetFps: adaptiveFps ? "adaptive" : (targetFps || "unlimited"),
@@ -1728,3 +2002,4 @@
 
   init();
 })();
+

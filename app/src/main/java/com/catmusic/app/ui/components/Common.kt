@@ -343,20 +343,28 @@ fun CoverArt(
     seed: String,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 16.dp,
-    showBorder: Boolean = true
+    showBorder: Boolean = true,
+    artworkUrl: String? = null
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
     val palette = remember(seed) { coverPalette(seed) }
-    val model = remember(artworkFile) {
+    val model = remember(artworkFile, artworkUrl) {
         val file = artworkFile?.let { File(context.filesDir, "artwork/$it") }
-        if (file?.exists() == true) {
-            ImageRequest.Builder(context)
+        when {
+            file?.exists() == true -> ImageRequest.Builder(context)
                 .data(file)
                 .crossfade(280)
                 .build()
-        } else {
-            null
+
+            !artworkUrl.isNullOrBlank() &&
+                (artworkUrl.startsWith("http://") || artworkUrl.startsWith("https://")) ->
+                ImageRequest.Builder(context)
+                    .data(artworkUrl)
+                    .crossfade(280)
+                    .build()
+
+            else -> null
         }
     }
 

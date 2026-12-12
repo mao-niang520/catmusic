@@ -1,18 +1,17 @@
 package com.catmusic.app.ui.components
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,12 +29,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,30 +40,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.catmusic.app.R
 import com.catmusic.app.data.AdaptiveMotion
+import com.catmusic.app.data.DesktopLyricsConfig
+import com.catmusic.app.data.LyricMotionStyle
 import com.catmusic.app.data.LyricDisplayLoader
 import com.catmusic.app.data.LyricTranslationMode
 import com.catmusic.app.data.Track
-import com.catmusic.app.playback.AudioReactiveSignal
 import com.catmusic.app.util.ParsedLyrics
 import com.catmusic.app.util.formatClock
 import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.max
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 private sealed interface LyricsState {
@@ -89,6 +93,9 @@ fun ImmersiveLyrics(
     isLandscape: Boolean,
     offsetMs: Long,
     translationMode: LyricTranslationMode,
+    lyricMotion: LyricMotionStyle = LyricMotionStyle.FLOAT,
+    desktopLyricsConfig: DesktopLyricsConfig = DesktopLyricsConfig(),
+    useFloatingOverlay: Boolean = true,
     onSeek: (Long) -> Unit,
     onImportLyrics: () -> Unit,
     modifier: Modifier = Modifier,
@@ -96,13 +103,6 @@ fun ImmersiveLyrics(
 ) {
     val context = LocalContext.current
     val lyricsKey = track?.lyricsFile
-
-    // Keep the local PCM analyser alive while this native lyric stage is on
-    // screen, even if the optional 音浪 visual mode is off.
-    DisposableEffect(Unit) {
-        AudioReactiveSignal.uiRequested = true
-        onDispose { AudioReactiveSignal.uiRequested = false }
-    }
 
     var state by remember(track?.id, lyricsKey, translationMode) {
         mutableStateOf<LyricsState>(
@@ -137,47 +137,8 @@ fun ImmersiveLyrics(
             ready?.parsed?.activeIndex(lyricPosition) ?: -1
         }
     }
-    val frameRate = LocalMotionFrameRate.current
-
     LaunchedEffect(activeIndex) {
         if (activeIndex >= 0) AdaptiveMotion.pulse()
-    }
-
-    // The native lyric stage gets the same visible kick response as the
-    // WebView stage. Beat events and low-band transients both feed a short
-    // envelope. The loop follows the selected motion budget instead of waking
-    // the screen at its full panel rate forever.
-    val beatPulse = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(frameRate, player.isPlaying) {
-        var envelope = 0f
-        var bassBaseline = 0.06f
-        var lastNanos = 0L
-        while (true) {
-            delay(AdaptiveMotion.frameDelayMillis(frameRate, player.isPlaying))
-            val now = System.nanoTime()
-            val dt = if (lastNanos == 0L) {
-                0.016f
-            } else {
-                ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-            }
-            lastNanos = now
-            val energy = AudioReactiveSignal.current
-            val active = energy.active
-            val bass = if (active) energy.bass else 0f
-            val beat = if (active) energy.beat else 0f
-            val level = if (active) energy.level else 0f
-            bassBaseline += (bass - bassBaseline) *
-                (if (bass > bassBaseline) 0.08f else 0.015f)
-            val transient = ((bass - bassBaseline) * 4f).coerceAtLeast(0f)
-            val punch = (
-                transient + beat * 0.9f + bass * 0.2f + level * 0.08f
-                ).coerceIn(0f, 1.2f)
-            envelope = max(
-                punch,
-                envelope * exp((-dt * 5.5f).toDouble()).toFloat()
-            )
-            beatPulse.floatValue = envelope.coerceIn(0f, 1f)
-        }
     }
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -208,17 +169,35 @@ fun ImmersiveLyrics(
 
             is LyricsState.Ready -> {
                 if (current.parsed.hasTiming) {
-                    TimedLyrics(
-                        parsed = current.parsed,
-                        activeIndex = activeIndex,
-                        isLandscape = isLandscape,
-                        leftAligned = leftAligned,
-                        offsetMs = offsetMs,
-                        beatPulse = beatPulse,
-                        accent = accent,
-                        onSeek = onSeek,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    // The floating stage is an overlay over the existing lyric
+                    // implementation. `useFloatingOverlay = false` keeps the
+                    // native timed rail available as a fallback.
+                    if (useFloatingOverlay) {
+                        FloatingLyricsOverlay(
+                            trackId = track?.id,
+                            parsed = current.parsed,
+                            activeIndex = activeIndex,
+                            isPlaying = player.isPlaying,
+                            isLandscape = isLandscape,
+                            accent = accent,
+                            config = desktopLyricsConfig,
+                            offsetMs = offsetMs,
+                            onSeek = onSeek,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        TimedLyrics(
+                            parsed = current.parsed,
+                            activeIndex = activeIndex,
+                            isLandscape = isLandscape,
+                            leftAligned = leftAligned,
+                            offsetMs = offsetMs,
+                            lyricMotion = lyricMotion,
+                            accent = accent,
+                            onSeek = onSeek,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 } else {
                     PlainLyrics(
                         parsed = current.parsed,
@@ -238,12 +217,11 @@ private fun TimedLyrics(
     isLandscape: Boolean,
     leftAligned: Boolean,
     offsetMs: Long,
-    beatPulse: State<Float>,
+    lyricMotion: LyricMotionStyle,
     accent: Color,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val denseWindow = isLandscape && parsed.lines.any { !it.translation.isNullOrBlank() }
     val maxIndex = parsed.lines.lastIndex
     var selectedIndex by remember(parsed) { mutableStateOf<Int?>(null) }
     var isDragging by remember(parsed) { mutableStateOf(false) }
@@ -335,286 +313,373 @@ private fun TimedLyrics(
     }
 
     val displayIndex = selectedIndex?.coerceIn(0, maxIndex)
+    val preview = displayIndex != null
+    val targetIndex = (displayIndex ?: activeIndex.coerceAtLeast(0))
+        .coerceIn(0, maxIndex)
     val targetTimeMs = displayIndex?.let { index ->
         parsed.lines.getOrNull(index)?.let { line ->
             (line.timeMs + offsetMs).coerceAtLeast(0L)
         }
     }
-
-    Box(modifier.then(seekModifier)) {
-        if (displayIndex != null) {
-            TimedLyricsWindow(
-                parsed = parsed,
-                centerIndex = displayIndex,
-                activeIndex = displayIndex,
-                isLandscape = isLandscape,
-                leftAligned = leftAligned,
-                denseWindow = denseWindow,
-                beatPulse = beatPulse,
-                onSeekLine = null,
-                modifier = Modifier.fillMaxSize()
+    val metrics = remember(isLandscape, leftAligned) {
+        when {
+            leftAligned -> TimedLyricMetrics(
+                slot = 34.dp,
+                mainSize = 15.sp,
+                mainLineHeight = 19.sp,
+                translationSize = 9.sp,
+                translationLineHeight = 12.sp,
+                horizontalPadding = 10.dp,
+                topInset = 34.dp,
+                bottomInset = 0.dp,
+                mainMaxLines = 1
             )
-            if (targetTimeMs != null) {
-                val hudShape = RoundedCornerShape(50)
-                Row(
-                    modifier = Modifier
-                        .align(
-                            if (leftAligned) Alignment.TopStart
-                            else Alignment.TopCenter
-                        )
-                        .padding(top = if (isLandscape) 2.dp else 8.dp)
-                        .clip(hudShape)
-                        .background(Color.Black.copy(alpha = 0.26f))
-                        .border(1.dp, Color.White.copy(alpha = 0.07f), hudShape)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = formatClock(targetTimeMs),
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = if (isLandscape) 14.sp else 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = accent
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = if (isDragging) {
-                            "上滑快进 · 下滑回退"
+
+            isLandscape -> TimedLyricMetrics(
+                slot = 80.dp,
+                mainSize = 22.sp,
+                mainLineHeight = 28.sp,
+                translationSize = 12.sp,
+                translationLineHeight = 15.sp,
+                horizontalPadding = 56.dp,
+                topInset = 50.dp,
+                bottomInset = 54.dp,
+                mainMaxLines = 2
+            )
+
+            else -> TimedLyricMetrics(
+                slot = 100.dp,
+                mainSize = 25.sp,
+                mainLineHeight = 32.sp,
+                translationSize = 13.sp,
+                translationLineHeight = 18.sp,
+                horizontalPadding = 28.dp,
+                topInset = 56.dp,
+                bottomInset = 72.dp,
+                mainMaxLines = 2
+            )
+        }
+    }
+    // A single continuously animated anchor replaces a cross-fade between two
+    // fully-rendered windows. The old fade showed both lyric windows at once
+    // and made line changes look like a ghosted double exposure; moving one
+    // stable rail reads as a natural scroll instead.
+    val anchor = remember(parsed) { Animatable(targetIndex.toFloat()) }
+    val floatPhase = rememberLyricFloatPhase(lyricMotion == LyricMotionStyle.FLOAT)
+    LaunchedEffect(targetIndex, parsed, isDragging) {
+        val target = targetIndex.toFloat()
+        val delta = target - anchor.value
+        when {
+            abs(delta) > 4f -> anchor.snapTo(target)
+            isDragging -> anchor.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = 90,
+                    easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+                )
+            )
+
+            else -> anchor.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = 540,
+                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                )
+            )
+        }
+    }
+
+    BoxWithConstraints(modifier.then(seekModifier)) {
+        val density = LocalDensity.current
+        val slotPx = with(density) { metrics.slot.toPx() }
+        val floatAmplitudePx = with(density) {
+            (if (isLandscape) 3.dp else 4.5.dp).toPx()
+        }
+        val contentHeight = (maxHeight - metrics.topInset - metrics.bottomInset)
+            .coerceAtLeast(metrics.slot)
+        val halfViewportPx = with(density) { (contentHeight / 2).toPx() }
+        val radius = (
+            ceil(contentHeight.value / metrics.slot.value / 2f).toInt() + 1
+            ).coerceAtLeast(3)
+        val first = (targetIndex - radius).coerceAtLeast(0)
+        val last = (targetIndex + radius).coerceAtMost(maxIndex)
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(top = metrics.topInset, bottom = metrics.bottomInset)
+                .clipToBounds()
+        ) {
+            for (index in first..last) {
+                val line = parsed.lines[index]
+                key(index) {
+                    LyricSlot(
+                        line = line,
+                        distance = abs(index - targetIndex),
+                        isActive = index == targetIndex,
+                        leftAligned = leftAligned,
+                        metrics = metrics,
+                        motion = lyricMotion,
+                        accent = accent,
+                        onClick = if (!preview && parsed.hasTiming) {
+                            {
+                                onSeek(
+                                    (line.timeMs + offsetMs).coerceAtLeast(0L)
+                                )
+                            }
                         } else {
-                            "点击跳转"
+                            null
                         },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = if (isLandscape) 9.sp else 10.sp
-                        ),
-                        color = Color.White.copy(alpha = 0.58f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(metrics.slot)
+                            // Translation is a draw-layer transform, not an
+                            // offset layout pass: the whole rail can glide at
+                            // 60/120 fps without re-laying out every lyric row.
+                            .graphicsLayer {
+                                var top = halfViewportPx - slotPx / 2f +
+                                    (index - anchor.value) * slotPx
+                                if (lyricMotion == LyricMotionStyle.FLOAT) {
+                                    val amplitude = if (index == targetIndex) {
+                                        floatAmplitudePx * 1.6f
+                                    } else {
+                                        floatAmplitudePx
+                                    }
+                                    top += sin(
+                                        floatPhase.value + index * 0.85f
+                                    ) * amplitude
+                                }
+                                translationY = top
+                            }
                     )
-                    if (!isDragging) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "3 秒后返回",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = if (isLandscape) 8.5.sp else 9.5.sp
-                            ),
-                            color = Color.White.copy(alpha = 0.30f),
-                            maxLines = 1
-                        )
-                    }
                 }
             }
-        } else {
-            val centerIndex = activeIndex.coerceAtLeast(0)
-            AnimatedContent(
-                targetState = centerIndex,
-                transitionSpec = {
-                    (fadeIn(tween(340)) + slideInVertically(tween(360)) { it / 10 })
-                        .togetherWith(
-                            fadeOut(tween(220)) + slideOutVertically(tween(260)) { -it / 14 }
-                        )
-                },
-                label = "immersiveLyrics",
-                modifier = Modifier.fillMaxSize()
-            ) { index ->
-                TimedLyricsWindow(
-                    parsed = parsed,
-                    centerIndex = index,
-                    activeIndex = activeIndex,
-                    isLandscape = isLandscape,
-                    leftAligned = leftAligned,
-                    denseWindow = denseWindow,
-                    beatPulse = beatPulse,
-                    onSeekLine = if (parsed.hasTiming) {
-                        { line ->
-                            onSeek((line.timeMs + offsetMs).coerceAtLeast(0L))
-                        }
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.fillMaxSize()
+        }
+        if (targetTimeMs != null) {
+            val hudShape = RoundedCornerShape(50)
+            Row(
+                modifier = Modifier
+                    .align(
+                        if (leftAligned) Alignment.TopStart
+                        else Alignment.TopCenter
+                    )
+                    .padding(top = if (isLandscape) 2.dp else 8.dp)
+                    .clip(hudShape)
+                    .background(Color.Black.copy(alpha = 0.26f))
+                    .border(1.dp, Color.White.copy(alpha = 0.07f), hudShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = formatClock(targetTimeMs),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = if (isLandscape) 14.sp else 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = accent
                 )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = if (isDragging) {
+                        "上滑快进 · 下滑回退"
+                    } else {
+                        "点击跳转"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (isLandscape) 9.sp else 10.sp
+                    ),
+                    color = Color.White.copy(alpha = 0.58f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!isDragging) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "3 秒后返回",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (isLandscape) 8.5.sp else 9.5.sp
+                        ),
+                        color = Color.White.copy(alpha = 0.30f),
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
 }
 
+private data class TimedLyricMetrics(
+    val slot: Dp,
+    val mainSize: TextUnit,
+    val mainLineHeight: TextUnit,
+    val translationSize: TextUnit,
+    val translationLineHeight: TextUnit,
+    val horizontalPadding: Dp,
+    val topInset: Dp,
+    val bottomInset: Dp,
+    val mainMaxLines: Int
+)
+
 @Composable
-private fun TimedLyricsWindow(
-    parsed: ParsedLyrics,
-    centerIndex: Int,
-    activeIndex: Int,
-    isLandscape: Boolean,
+private fun LyricSlot(
+    line: com.catmusic.app.util.LyricLine,
+    distance: Int,
+    isActive: Boolean,
     leftAligned: Boolean,
-    denseWindow: Boolean,
-    beatPulse: State<Float>,
-    onSeekLine: ((com.catmusic.app.util.LyricLine) -> Unit)?,
+    metrics: TimedLyricMetrics,
+    motion: LyricMotionStyle,
+    accent: Color,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier.padding(
-            start = when {
-                leftAligned -> 0.dp
-                isLandscape -> 56.dp
-                else -> 28.dp
-            },
-            end = when {
-                leftAligned -> 0.dp
-                isLandscape -> 56.dp
-                else -> 28.dp
-            },
-            top = if (leftAligned) 2.dp else 0.dp,
-            bottom = when {
-                leftAligned -> 4.dp
-                denseWindow -> 0.dp
-                isLandscape -> 48.dp
-                else -> 36.dp
-            }
-        ),
-        horizontalAlignment = if (leftAligned) {
-            Alignment.Start
-        } else {
-            Alignment.CenterHorizontally
-        },
-        verticalArrangement = Arrangement.Center
-    ) {
-        val offsets = if (denseWindow) -2..1 else -2..2
-        for (offset in offsets) {
-            val lineIndex = centerIndex + offset
-            val line = parsed.lines.getOrNull(lineIndex) ?: continue
-            val isActive = lineIndex == activeIndex && activeIndex >= 0
-            LyricPair(
-                line = line,
-                offset = offset,
-                isActive = isActive,
-                isLandscape = isLandscape,
-                leftAligned = leftAligned,
-                dense = denseWindow,
-                beatPulse = beatPulse,
-                onClick = if (onSeekLine != null) {
-                    { onSeekLine(line) }
-                } else {
-                    null
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun LyricPair(
-    line: com.catmusic.app.util.LyricLine,
-    offset: Int,
-    isActive: Boolean,
-    isLandscape: Boolean,
-    leftAligned: Boolean,
-    dense: Boolean,
-    beatPulse: State<Float>,
-    onClick: (() -> Unit)?
-) {
-    val distance = kotlin.math.abs(offset)
     val baseAlpha = when (distance) {
         0 -> 1f
         1 -> 0.46f
         else -> 0.30f
     }
-    val originalSize = when {
-        leftAligned && isActive -> 24.sp
-        leftAligned -> 16.sp
-        isActive && isLandscape -> 29.sp
-        isActive -> 32.sp
-        isLandscape -> 21.sp
-        else -> 24.sp
-    }
-    val translationSize = when {
-        leftAligned && isActive -> 12.5.sp
-        leftAligned -> 10.5.sp
-        isActive && isLandscape -> 14.5.sp
-        isActive -> 16.sp
-        isLandscape -> 11.5.sp
-        else -> 13.5.sp
-    }
-    val activeColor = Color(0xFFFFFAF6)
-    val inactiveColor = Color(0xFFE2C7D2)
-    val originalColor = if (isActive) activeColor else inactiveColor.copy(alpha = baseAlpha)
-    val translationColor = if (isActive) {
-        Color(0xFFEDE0E6).copy(alpha = 0.84f)
-    } else {
-        Color(0xFFD6C1CB).copy(alpha = baseAlpha * 0.70f)
-    }
+    val mainColor by animateColorAsState(
+        targetValue = if (isActive) {
+            Color(0xFFFFFAF6)
+        } else {
+            Color(0xFFE2C7D2).copy(alpha = baseAlpha)
+        },
+        animationSpec = tween(380),
+        label = "lyricColor"
+    )
+    val translationColor by animateColorAsState(
+        targetValue = if (isActive) {
+            Color(0xFFEDE0E6).copy(alpha = 0.84f)
+        } else {
+            Color(0xFFD6C1CB).copy(alpha = baseAlpha * 0.70f)
+        },
+        animationSpec = tween(380),
+        label = "lyricTranslationColor"
+    )
+    val emphasis by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = 420,
+            easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+        ),
+        label = "lyricEmphasis"
+    )
     val activeGlow = Shadow(
-        color = Color.White.copy(alpha = 0.40f),
+        color = Color.White.copy(alpha = 0.30f),
         offset = Offset.Zero,
-        blurRadius = 30f
+        blurRadius = 18f
     )
     val translation = line.translation?.takeIf { it.isNotBlank() }
     val clickModifier = if (onClick != null) {
-        Modifier.bouncyClickable(pressScale = 0.985f, onClick = onClick)
+        Modifier.bouncyClickable(pressScale = 0.99f, onClick = onClick)
     } else {
         Modifier
     }
+    val align = if (leftAligned) TextAlign.Start else TextAlign.Center
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                if (isActive) {
-                    val pulse = beatPulse.value.coerceIn(0f, 1f)
-                    scaleX = 1f + pulse * 0.11f
-                    scaleY = scaleX
-                }
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(clickModifier)
+                .padding(horizontal = metrics.horizontalPadding),
+            horizontalAlignment = if (leftAligned) {
+                Alignment.Start
+            } else {
+                Alignment.CenterHorizontally
             }
-            .then(clickModifier)
-            .padding(
-                vertical = when {
-                    leftAligned && isActive -> 4.dp
-                    leftAligned -> 3.dp
-                    dense && isActive -> 4.dp
-                    dense -> 3.dp
-                    isActive && isLandscape -> 7.dp
-                    isActive -> 11.dp
-                    isLandscape -> 4.dp
-                    else -> 7.dp
-                }
-            ),
-        horizontalAlignment = if (leftAligned) {
-            Alignment.Start
-        } else {
-            Alignment.CenterHorizontally
-        }
-    ) {
-        Text(
-            text = line.text,
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontSize = originalSize,
-                lineHeight = (originalSize.value * 1.28f).sp,
-                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+        ) {
+            val mainStyle = MaterialTheme.typography.headlineMedium.copy(
+                fontSize = metrics.mainSize,
+                lineHeight = metrics.mainLineHeight,
+                fontWeight = if (isActive) {
+                    FontWeight.ExtraBold
+                } else {
+                    FontWeight.SemiBold
+                },
                 letterSpacing = 0.3.sp,
-                textAlign = if (leftAligned) TextAlign.Start else TextAlign.Center,
-                shadow = if (isActive) activeGlow else null
-            ),
-            color = originalColor,
-            textAlign = if (leftAligned) TextAlign.Start else TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (translation != null) {
-            Spacer(Modifier.height(if (isActive) 5.dp else 3.dp))
-            Text(
-                text = translation,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = translationSize,
-                    lineHeight = (translationSize.value * 1.35f).sp,
-                    fontWeight = FontWeight.Normal,
-                    textAlign = if (leftAligned) TextAlign.Start else TextAlign.Center
-                ),
-                color = translationColor,
-                textAlign = if (leftAligned) TextAlign.Start else TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
+                textAlign = align,
+                shadow = if (isActive) activeGlow else null,
+                lineBreak = LineBreak.Heading
             )
+            val echoStyle = mainStyle.copy(shadow = null)
+            val tilt = when {
+                motion != LyricMotionStyle.TILT -> 0f
+                isActive -> -3.2f
+                else -> -1.0f
+            }
+            Box(Modifier.fillMaxWidth()) {
+                if (isActive && motion == LyricMotionStyle.ECHO) {
+                    Text(
+                        text = line.text,
+                        style = echoStyle,
+                        color = accent.copy(alpha = 0.20f),
+                        textAlign = align,
+                        maxLines = metrics.mainMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                translationY = -4.dp.toPx()
+                                scaleX = 1.015f
+                                scaleY = 1.015f
+                            }
+                    )
+                    Text(
+                        text = line.text,
+                        style = echoStyle,
+                        color = Color.White.copy(alpha = 0.08f),
+                        textAlign = align,
+                        maxLines = metrics.mainMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                translationY = 4.dp.toPx()
+                                scaleX = 0.995f
+                                scaleY = 0.995f
+                            }
+                    )
+                }
+                Text(
+                    text = line.text,
+                    style = mainStyle,
+                    color = mainColor,
+                    textAlign = align,
+                    maxLines = metrics.mainMaxLines,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val scale = 1f + emphasis * 0.05f
+                            scaleX = scale
+                            scaleY = scale
+                            rotationZ = tilt
+                            transformOrigin = if (leftAligned) {
+                                TransformOrigin(0f, 0.5f)
+                            } else {
+                                TransformOrigin.Center
+                            }
+                        }
+                )
+            }
+            if (translation != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = translation,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = metrics.translationSize,
+                        lineHeight = metrics.translationLineHeight,
+                        fontWeight = FontWeight.Normal,
+                        textAlign = align,
+                        lineBreak = LineBreak.Paragraph
+                    ),
+                    color = translationColor,
+                    textAlign = align,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

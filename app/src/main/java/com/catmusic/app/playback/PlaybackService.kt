@@ -15,7 +15,18 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -28,9 +39,11 @@ import com.catmusic.app.data.LyricDisplayLoader
 import com.catmusic.app.data.LyricTranslationMode
 import com.catmusic.app.data.MusicRepository
 import com.catmusic.app.data.Track
+import com.catmusic.app.online.OnlinePlayback
 import com.catmusic.app.util.ParsedLyrics
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +66,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var repository: MusicRepository
     private lateinit var player: ExoPlayer
     private lateinit var audioReactiveTap: AudioReactivePcmTap
+    private lateinit var mediaCache: SimpleCache
     private var mediaSession: MediaSession? = null
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -136,10 +150,71 @@ class PlaybackService : MediaSessionService() {
         audioReactiveTap = AudioReactivePcmTap {
             repository.audioReactiveEnabled.value || AudioReactiveSignal.uiRequested
         }
+
+        // Collected online songs stream through ExoPlayer. A small on-disk
+        // cache keeps seeks and replays smooth and avoids re-downloading the
+        // same range while a track plays. Local file:// media keeps using the
+        // normal data source so it is never copied into the cache.
+        mediaCache = SimpleCache(
+            File(cacheDir, "online-media"),
+            LeastRecentlyUsedCacheEvictor(ONLINE_CACHE_BYTES),
+            StandaloneDatabaseProvider(this)
+        )
+        val upstreamFactory = object : HttpDataSource.Factory {
+            override fun createDataSource(): HttpDataSource =
+                CatMusicHttpDataSource(ONLINE_USER_AGENT)
+
+            override fun setDefaultRequestProperties(
+                defaultRequestProperties: MutableMap<String, String>
+            ): HttpDataSource.Factory = this
+        }
+        val cachedFactory = CacheDataSource.Factory()
+            .setCache(mediaCache)
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val plainFactory = DefaultDataSource.Factory(this)
+        val routingFactory = DataSource.Factory {
+            object : DataSource {
+                private var delegate: DataSource? = null
+                private val listeners = ArrayList<TransferListener>()
+
+                override fun addTransferListener(transferListener: TransferListener) {
+                    listeners += transferListener
+                }
+
+                override fun open(dataSpec: DataSpec): Long {
+                    close()
+                    val next = if (dataSpec.uri.scheme == "file") {
+                        plainFactory.createDataSource()
+                    } else {
+                        cachedFactory.createDataSource()
+                    }
+                    listeners.forEach(next::addTransferListener)
+                    delegate = next
+                    return next.open(dataSpec)
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    delegate?.read(buffer, offset, length) ?: -1
+
+                override fun getUri(): Uri? = delegate?.uri
+
+                override fun close() {
+                    val current = delegate
+                    delegate = null
+                    current?.close()
+                }
+            }
+        }
+
         player = ExoPlayer.Builder(
             this,
             AudioReactiveRenderersFactory(this, audioReactiveTap)
         )
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(this)
+                    .setDataSourceFactory(routingFactory)
+            )
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -158,12 +233,15 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .setCallback(sessionCallback)
-            .setCustomLayout(listOf(desktopLyricsButton()))
+            .setCustomLayout(desktopButtons())
             .build()
 
         serviceScope.launch {
-            repository.desktopLyricsEnabled.collectLatest {
-                mediaSession?.setCustomLayout(listOf(desktopLyricsButton()))
+            combine(
+                repository.desktopLyricsEnabled,
+                repository.desktopLyricsConfig
+            ) { _, _ -> Unit }.collectLatest {
+                mediaSession?.setCustomLayout(desktopButtons())
             }
         }
 
@@ -190,6 +268,36 @@ class PlaybackService : MediaSessionService() {
                 SessionCommand(ACTION_TOGGLE_DESKTOP_LYRICS, Bundle.EMPTY)
             )
             .build()
+    }
+
+    /**
+     * The lock used to be released by tapping the lyric itself. A locked
+     * overlay now ignores every touch, so the only way back is this button in
+     * the media notification / system media controls.
+     */
+    private fun desktopLockButton(): CommandButton {
+        val locked = repository.desktopLyricsConfig.value.locked
+        return CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(R.drawable.ic_lock)
+            .setDisplayName(if (locked) "解锁桌面歌词" else "锁定桌面歌词")
+            .setSessionCommand(
+                SessionCommand(ACTION_TOGGLE_DESKTOP_LOCK, Bundle.EMPTY)
+            )
+            .build()
+    }
+
+    private fun desktopButtons(): List<CommandButton> =
+        listOf(desktopLyricsButton(), desktopLockButton())
+
+    private fun toggleDesktopLockFromSession() {
+        val current = repository.desktopLyricsConfig.value
+        val locked = !current.locked
+        repository.setDesktopLyricsConfig(current.copy(locked = locked))
+        Toast.makeText(
+            this,
+            if (locked) "桌面歌词已锁定，在通知栏点「解锁桌面歌词」恢复" else "桌面歌词已解锁",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     /**
@@ -255,6 +363,7 @@ class PlaybackService : MediaSessionService() {
         val mediaId = player.currentMediaItem?.mediaId
         val track = mediaId?.let { id ->
             repository.tracks.value.firstOrNull { it.id == id }
+                ?: OnlinePlayback.cached(id)
         }
         if (track == null || track.lyricsFile.isNullOrBlank()) {
             desktopOverlay?.hide()
@@ -311,6 +420,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(SleepTimerState.ACTION_CLEAR_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(SleepTimerState.ACTION_FADE_TOGGLE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_TOGGLE_DESKTOP_LYRICS, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_TOGGLE_DESKTOP_LOCK, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.accept(
                 commands,
@@ -322,7 +432,7 @@ class PlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ) {
-            session.setCustomLayout(controller, listOf(desktopLyricsButton()))
+            session.setCustomLayout(controller, desktopButtons())
         }
 
         override fun onCustomCommand(
@@ -349,6 +459,11 @@ class PlaybackService : MediaSessionService() {
 
                 ACTION_TOGGLE_DESKTOP_LYRICS -> {
                     toggleDesktopLyricsFromSession()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                ACTION_TOGGLE_DESKTOP_LOCK -> {
+                    toggleDesktopLockFromSession()
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
             }
@@ -503,6 +618,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession?.release()
         mediaSession = null
         player.release()
+        runCatching { mediaCache.release() }
         super.onDestroy()
     }
 
@@ -551,7 +667,77 @@ class PlaybackService : MediaSessionService() {
         private const val NOTIFICATION_CHANNEL_ID = "catmusic_playback"
         private const val ACTION_TOGGLE_DESKTOP_LYRICS =
             "com.catmusic.app.action.TOGGLE_DESKTOP_LYRICS"
+        private const val ACTION_TOGGLE_DESKTOP_LOCK =
+            "com.catmusic.app.action.TOGGLE_DESKTOP_LOCK"
         private const val SLEEP_FADE_MAX_MS = 10_000L
         private const val SLEEP_FADE_MIN_MS = 1_500L
+        private const val ONLINE_CACHE_BYTES = 512L * 1024L * 1024L
+        private const val ONLINE_USER_AGENT = "CatMusic/1.35.10 (Android)"
+    }
+}
+
+/**
+ * Public stream endpoints are usually fine with a plain request, but a few
+ * sources reject requests without their own referer. Resolve it from the host
+ * so the cache's upstream requests look like a normal web player.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class CatMusicHttpDataSource(userAgent: String) : HttpDataSource {
+
+    private val delegate: HttpDataSource = DefaultHttpDataSource.Factory()
+        .setUserAgent(userAgent)
+        .setAllowCrossProtocolRedirects(true)
+        .createDataSource()
+
+    override fun open(dataSpec: DataSpec): Long {
+        refererForHost(dataSpec.uri.host)?.let { referer ->
+            delegate.setRequestProperty("Referer", referer)
+        }
+        return delegate.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate.read(buffer, offset, length)
+
+    override fun getUri(): Uri? = delegate.uri
+
+    override fun close() {
+        delegate.close()
+    }
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        delegate.addTransferListener(transferListener)
+    }
+
+    override fun getResponseHeaders(): MutableMap<String, MutableList<String>> =
+        delegate.responseHeaders
+
+    override fun getResponseCode(): Int = delegate.responseCode
+
+    override fun setRequestProperty(name: String, value: String) {
+        delegate.setRequestProperty(name, value)
+    }
+
+    override fun clearRequestProperty(name: String) {
+        delegate.clearRequestProperty(name)
+    }
+
+    override fun clearAllRequestProperties() {
+        delegate.clearAllRequestProperties()
+    }
+
+    private fun refererForHost(host: String?): String? {
+        val value = host?.lowercase().orEmpty()
+        return when {
+            value.endsWith("music.163.com") || value.endsWith("126.net") ->
+                "https://music.163.com/"
+
+            value.contains("qq.com") -> "https://y.qq.com/"
+            value.contains("kugou.com") -> "https://www.kugou.com/"
+            value.contains("kuwo.cn") -> "https://www.kuwo.cn/"
+            value.contains("joox.com") -> "https://www.joox.com/"
+            value.contains("jamendo.com") -> "https://www.jamendo.com/"
+            else -> null
+        }
     }
 }

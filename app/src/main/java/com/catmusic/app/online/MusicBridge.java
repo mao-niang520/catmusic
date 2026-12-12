@@ -12,7 +12,11 @@ import android.util.Log;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
+
+import com.catmusic.app.data.MusicRepository;
+import com.catmusic.app.data.OnlineFavorite;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -261,6 +265,107 @@ public final class MusicBridge {
         showToast(message);
     }
 
+    /**
+     * The bundled page still has its own HTML5 player for quick previews.
+     * These two calls feed its playback into the same listening statistics as
+     * the native player, keyed by {@code source:id} so a later library import
+     * can merge the time onto the downloaded song.
+     */
+    @JavascriptInterface
+    public void noteOnlinePlay(final String trackJson) {
+        String key = onlineStatsKey(trackJson);
+        if (key == null) return;
+        try {
+            MusicRepository.get(appContext).recordPlay(key);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not record online playback", t);
+        }
+    }
+
+    @JavascriptInterface
+    public void addOnlineListening(final String trackJson, final long deltaMs) {
+        if (deltaMs <= 0L) return;
+        String key = onlineStatsKey(trackJson);
+        if (key == null) return;
+        try {
+            MusicRepository.get(appContext).addListeningTime(key, deltaMs);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not add online listening time", t);
+        }
+    }
+
+    private static String onlineStatsKey(String trackJson) {
+        if (trackJson == null) return null;
+        try {
+            JSONObject track = new JSONObject(trackJson);
+            String source = safe(track.optString("source"), "").trim();
+            String id = safe(track.optString("id"), "").trim();
+            if (source.isEmpty() || id.isEmpty()) return null;
+            return source + ":" + id;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Keys of every collected online song so the page can paint its heart
+     * buttons after a restart. Metadata only; safe to call synchronously.
+     */
+    @JavascriptInterface
+    public String favoriteKeys() {
+        JSONArray keys = new JSONArray();
+        try {
+            for (OnlineFavorite favorite :
+                    MusicRepository.get(appContext).getOnlineFavorites().getValue()) {
+                keys.put(favorite.getKey());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not read online favourites", t);
+        }
+        return keys.toString();
+    }
+
+    /**
+     * Adds or removes one collected online song. Playback stays online: only
+     * the resolve payload and display metadata are stored, never the audio.
+     */
+    @JavascriptInterface
+    public boolean setOnlineFavorite(final String trackJson, final boolean favorite) {
+        try {
+            JSONObject track = new JSONObject(trackJson);
+            String source = safe(track.optString("source"), "").trim();
+            String id = safe(track.optString("id"), "").trim();
+            if (source.isEmpty() || id.isEmpty()) return false;
+            String key = OnlineFavorite.Companion.keyOf(source, id);
+            MusicRepository repository = MusicRepository.get(appContext);
+            if (!favorite) {
+                repository.removeOnlineFavorite(key);
+                return false;
+            }
+            long durationMs = Math.max(
+                    0L,
+                    Math.round(track.optDouble("duration", 0.0d) * 1000.0d)
+            );
+            OnlineFavorite item = new OnlineFavorite(
+                    key,
+                    source,
+                    safe(track.optString("sourceName"), source).trim(),
+                    safe(track.optString("title"), "未命名歌曲"),
+                    safe(track.optString("artist"), "未知歌手"),
+                    safe(track.optString("album"), ""),
+                    emptyToNull(track.optString("cover")),
+                    durationMs,
+                    emptyToNull(track.optString("qualityLabel")),
+                    trackJson,
+                    System.currentTimeMillis()
+            );
+            return repository.toggleOnlineFavorite(item);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not update the online favourite", t);
+            return false;
+        }
+    }
+
     public void shutdown() {
         executor.shutdownNow();
         try {
@@ -419,6 +524,11 @@ public final class MusicBridge {
     private static String safe(String value, String fallback) {
         String cleaned = value == null ? "" : value.trim();
         return cleaned.isEmpty() ? fallback : cleaned;
+    }
+
+    private static String emptyToNull(String value) {
+        String cleaned = value == null ? "" : value.trim();
+        return cleaned.isEmpty() || "null".equals(cleaned) ? null : cleaned;
     }
 
     private static String sanitizeFileName(String value) {

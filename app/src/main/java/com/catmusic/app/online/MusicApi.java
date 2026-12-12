@@ -2066,9 +2066,6 @@ public final class MusicApi {
             }
         }
         if (playUrl.isEmpty()) {
-            if (track.optBoolean("paid") || "付费".equals(clean(detail.optString("vip")))) {
-                throw new ApiException("paid", "这首 QQ 音乐为付费歌曲，暂不支持播放。");
-            }
             throw new ApiException("unavailable", "这首 QQ 音乐暂时没有可用的播放地址。");
         }
 

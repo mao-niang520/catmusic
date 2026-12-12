@@ -1,0 +1,51 @@
+.app {
+  isolation: isolate;
+}
+
+.app-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: #08090c;
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-position: center;
+  transition: opacity 400ms ease;
+}
+
+.app-bg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(7, 8, 11, 0.18), rgba(7, 8, 11, 0.62)),
+    radial-gradient(90% 60% at 50% 0%, transparent, rgba(7, 8, 11, 0.55));
+}
+
+.app-bg[data-bg='deep'] {
+  background:
+    radial-gradient(90% 70% at 15% -10%, rgba(70, 84, 120, 0.18), transparent 60%),
+    radial-gradient(70% 60% at 90% 110%, rgba(58, 70, 96, 0.14), transparent 65%),
+    #08090c;
+}
+
+.app-bg[data-bg='aurora'] {
+  background:
+    radial-gradient(55% 45% at 12% 8%, rgba(217, 255, 87, 0.24), transparent 62%),
+    radial-gradient(50% 42% at 78% 0%, rgba(84, 198, 255, 0.24), transparent 64%),
+    radial-gradient(60% 50% at 55% 105%, rgba(126, 96, 255, 0.22), transparent 66%),
+    #07080b;
+}
+
+.app-bg[data-bg='dusk'] {
+  background:
+    radial-gradient(55% 50% at 10% 5%, rgba(255, 128, 168, 0.16), transparent 62%),
+    radial-gradient(55% 48% at 90% 15%, rgba(150, 110, 255, 0.16), transparent 64%),
+    radial-gradient(70% 55% at 50% 110%, rgba(255, 170, 120, 0.12), transparent 66%),
+    #0a080b;
+}
+
+.app-bg[data-bg='custom'] {
+  filter: saturate(1.05);
+}

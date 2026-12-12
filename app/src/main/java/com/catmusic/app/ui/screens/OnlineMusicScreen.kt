@@ -31,11 +31,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.catmusic.app.BuildConfig
+import com.catmusic.app.data.MusicRepository
 import com.catmusic.app.online.MusicBridge
 import com.catmusic.app.online.OnlineAudioBus
 import kotlinx.coroutines.flow.collect
+import org.json.JSONObject
 
 /**
  * Full MusicDL online experience, running from bundled local assets inside
@@ -107,6 +110,20 @@ fun OnlineMusicScreen(
         OnlineAudioBus.pauseRequests.collect {
             current.evaluateJavascript(PAUSE_ONLINE_MEDIA_JS, null)
         }
+    }
+
+    // Keep the hearts in the page in sync with the native favourites shelf.
+    val repository = remember { MusicRepository.get(context) }
+    val favorites by repository.onlineFavorites.collectAsStateWithLifecycle()
+    LaunchedEffect(webView, favorites) {
+        val view = webView ?: return@LaunchedEffect
+        val keys = favorites.joinToString(separator = ",", prefix = "[", postfix = "]") {
+            JSONObject.quote(it.key)
+        }
+        view.evaluateJavascript(
+            "window.CatMusic&&window.CatMusic.setFavoriteKeys($keys);",
+            null
+        )
     }
 
     BackHandler(enabled = active) {

@@ -22,8 +22,8 @@ android {
         applicationId = "com.catmusic.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 56
-        versionName = "1.34.5"
+        versionCode = 76
+        versionName = "1.35.10"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -32,16 +32,11 @@ android {
 
     signingConfigs {
         create("release") {
-            // The public repository does not contain a signing key.
-            // Create a local keystore.properties to sign your own release build:
-            // storeFile / storePassword / keyAlias / keyPassword.
-            val storeFileName = keystoreProps.getProperty("storeFile")
-            if (storeFileName != null) {
-                storeFile = rootProject.file(storeFileName)
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
-            }
+            val storeFileName = keystoreProps.getProperty("storeFile") ?: "keystore/catmusic-release.jks"
+            storeFile = rootProject.file(storeFileName)
+            storePassword = keystoreProps.getProperty("storePassword") ?: "catmusic2026"
+            keyAlias = keystoreProps.getProperty("keyAlias") ?: "catmusic"
+            keyPassword = keystoreProps.getProperty("keyPassword") ?: "catmusic2026"
         }
     }
 

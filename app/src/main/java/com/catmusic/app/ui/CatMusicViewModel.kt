@@ -1,11 +1,14 @@
 package com.catmusic.app.ui
 
 import android.app.Application
+import android.content.ClipData
 import android.content.ComponentName
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -16,12 +19,16 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.catmusic.app.data.AudioFileStore
+import com.catmusic.app.data.DataMigration
+import com.catmusic.app.data.MigrationProgress
+import com.catmusic.app.data.MigrationSummary
 import com.catmusic.app.data.AudioVisualLevel
 import com.catmusic.app.data.ArtworkTransformer
 import com.catmusic.app.data.DesktopLyricsConfig
 import com.catmusic.app.data.HomeBackgroundStore
 import com.catmusic.app.data.HomeBackgroundStyle
 import com.catmusic.app.data.ImportState
+import com.catmusic.app.data.LyricMotionStyle
 import com.catmusic.app.data.LibraryLayoutStyle
 import com.catmusic.app.data.LyricFrameRate
 import com.catmusic.app.data.LyricTranslationMode
@@ -30,15 +37,27 @@ import com.catmusic.app.data.MixedImporter
 import com.catmusic.app.data.MusicImporter
 import com.catmusic.app.data.MAX_QUICK_LINKS
 import com.catmusic.app.data.MusicRepository
+import com.catmusic.app.data.OnlineFavorite
 import com.catmusic.app.data.Playlist
+import com.catmusic.app.online.OnlineLibraryImporter
+import com.catmusic.app.online.OnlinePlayback
 import com.catmusic.app.data.QuickLink
 import com.catmusic.app.data.Track
 import com.catmusic.app.playback.PlaybackService
 import com.catmusic.app.playback.SleepTimerState
+import com.catmusic.app.util.formatCompactDuration
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -56,6 +75,8 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
     val stats = repository.stats
     val playlists: StateFlow<List<Playlist>> = repository.playlists
     val quickLinks: StateFlow<List<QuickLink>> = repository.quickLinks
+    val onlineFavorites: StateFlow<List<OnlineFavorite>> = repository.onlineFavorites
+    val onlinePlaylists: StateFlow<List<Playlist>> = repository.onlinePlaylists
     val homeBackgroundStyle: StateFlow<HomeBackgroundStyle> =
         repository.homeBackgroundStyle
     val customHomeBackground: StateFlow<String?> = repository.customHomeBackground
@@ -64,6 +85,8 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
     val lyricFrameRate: StateFlow<LyricFrameRate> = repository.lyricFrameRate
     val lyricTranslationMode: StateFlow<LyricTranslationMode> =
         repository.lyricTranslationMode
+    val lyricMotion: StateFlow<LyricMotionStyle> =
+        repository.lyricMotion
     val fadeInMs: StateFlow<Int> = repository.fadeInMs
     val fadeOutMs: StateFlow<Int> = repository.fadeOutMs
     val desktopLyricsEnabled: StateFlow<Boolean> = repository.desktopLyricsEnabled
@@ -78,11 +101,20 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
     private val _importState = MutableStateFlow<ImportState>(ImportState.Idle)
     val importState: StateFlow<ImportState> = _importState.asStateFlow()
 
+    private val _migrationProgress = MutableStateFlow<MigrationProgress?>(null)
+    val migrationProgress: StateFlow<MigrationProgress?> =
+        _migrationProgress.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var importJob: Job? = null
+    private var migrationJob: Job? = null
+    private var onlinePlayJob: Job? = null
+    private val onlineSaving = HashSet<String>()
+    private val _onlineSavingKeys = MutableStateFlow<Set<String>>(emptySet())
+    val onlineSavingKeys: StateFlow<Set<String>> = _onlineSavingKeys.asStateFlow()
 
     private val controllerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -163,6 +195,10 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun playTrack(track: Track, queue: List<Track>) {
+        if (migrationJob?.isActive == true) {
+            _messages.tryEmit("正在迁移数据，请稍候再播放")
+            return
+        }
         val player = _controller.value
         if (player == null) {
             _messages.tryEmit("播放器正在启动，请稍后再试")
@@ -186,6 +222,10 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun playQueueFromStart(track: Track, queue: List<Track>) {
+        if (migrationJob?.isActive == true) {
+            _messages.tryEmit("正在迁移数据，请稍候再播放")
+            return
+        }
         val player = _controller.value
         if (player == null) {
             _messages.tryEmit("播放器正在启动，请稍后再试")
@@ -197,6 +237,181 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
         player.seekTo(index, 0L)
         player.prepare()
         player.play()
+    }
+
+    /**
+     * Resolves collected online songs and plays them through the normal Media3
+     * queue, so the player page, mini player, notification, lyrics and artwork
+     * are identical to local playback. No tab switch, no WebView.
+     */
+    fun playOnlineFavorites(favorites: List<OnlineFavorite>, startKey: String?) {
+        if (favorites.isEmpty()) return
+        if (migrationJob?.isActive == true) {
+            _messages.tryEmit("正在迁移数据，请稍候再播放")
+            return
+        }
+        val player = _controller.value
+        if (player == null) {
+            _messages.tryEmit("播放器正在启动，请稍后再试")
+            return
+        }
+        onlinePlayJob?.cancel()
+        onlinePlayJob = viewModelScope.launch {
+            val semaphore = Semaphore(4)
+            val resolved = coroutineScope {
+                favorites.map { favorite ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                                OnlinePlayback.resolve(getApplication(), favorite)
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            val tracks = resolved.filterNotNull().map { it.track }
+            if (tracks.isEmpty()) {
+                _messages.tryEmit("暂时无法解析这些在线歌曲，请检查网络后重试")
+                return@launch
+            }
+            val targetId = startKey ?: favorites.first().key
+            val index = tracks.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+            player.setMediaItems(tracks.map(::toMediaItem), index, 0L)
+            player.prepare()
+            player.play()
+        }
+    }
+
+    /**
+     * Saves the online song that is currently playing into the local library.
+     * The audio is downloaded, imported with its cover/lyrics, and the time
+     * already listened to online is merged onto the new local track id.
+     */
+    fun saveOnlineTrack(trackId: String) {
+        val entry = OnlinePlayback.resolved(trackId)
+        if (entry == null) {
+            _messages.tryEmit("这首歌还没准备好，请播放几秒后再保存")
+            return
+        }
+        if (onlineAlreadyDownloaded(entry.favorite)) {
+            _messages.tryEmit("《${entry.track.title}》已经保存到音乐馆了")
+            return
+        }
+        saveOnlineEntry(entry)
+    }
+
+    /** Saves one collected song even when it has not been played yet. */
+    fun saveOnlineFavorite(favorite: OnlineFavorite) {
+        if (onlineAlreadyDownloaded(favorite)) {
+            _messages.tryEmit("《${favorite.title}》已经保存到音乐馆了")
+            return
+        }
+        viewModelScope.launch {
+            val entry = OnlinePlayback.resolved(favorite.key)
+                ?: withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                    OnlinePlayback.resolve(getApplication(), favorite)
+                }
+            if (entry == null) {
+                _messages.tryEmit("暂时无法解析这首歌，请检查网络后再试")
+                return@launch
+            }
+            if (onlineAlreadyDownloaded(favorite)) {
+                _messages.tryEmit("《${favorite.title}》已经保存到音乐馆了")
+                return@launch
+            }
+            saveOnlineEntry(entry)
+        }
+    }
+
+    private fun onlineAlreadyDownloaded(favorite: OnlineFavorite): Boolean {
+        val libraryId = OnlinePlayback.libraryTrackId(favorite)
+        return libraryId.isNotBlank() &&
+            repository.tracks.value.any { it.id == libraryId }
+    }
+
+    private fun saveOnlineEntry(entry: OnlinePlayback.Resolved) {
+        val key = entry.favorite.key
+        val added = synchronized(onlineSaving) { onlineSaving.add(key) }
+        if (!added) return
+        _onlineSavingKeys.value = synchronized(onlineSaving) { onlineSaving.toSet() }
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            var audio: File? = null
+            try {
+                _messages.tryEmit("正在下载《${entry.track.title}》…")
+                var lastStep = 0
+                audio = OnlinePlayback.downloadAudio(app, entry) { fraction ->
+                    if (fraction < 0f) return@downloadAudio
+                    val step = (fraction * 4f).toInt().coerceIn(0, 4)
+                    if (step > lastStep && step < 4) {
+                        lastStep = step
+                        _messages.tryEmit("正在下载《${entry.track.title}》$step/4")
+                    }
+                }
+                val downloaded = audio
+                if (downloaded == null || !downloaded.exists()) {
+                    _messages.tryEmit("下载失败，请检查网络后重试")
+                    return@launch
+                }
+                val cover = OnlinePlayback.coverFile(app, entry.favorite)
+                val result = withContext(Dispatchers.IO) {
+                    OnlineLibraryImporter.importDownloaded(
+                        app,
+                        entry.resolvedJson,
+                        downloaded,
+                        cover,
+                        true
+                    )
+                }
+                val json = runCatching { JSONObject(result) }.getOrNull()
+                if (json == null || !json.optBoolean("ok")) {
+                    val error = json?.optString("error")?.takeIf { it.isNotBlank() }
+                    _messages.tryEmit(error ?: "保存失败，请稍后再试")
+                    return@launch
+                }
+                val newId = json.optString("trackId")
+                if (newId.isNotBlank()) {
+                    repository.mergeTrackStats(key, newId)
+                    switchPlaybackToLocalTrack(key, newId)
+                }
+                _messages.tryEmit(
+                    if (json.optBoolean("alreadyExists")) {
+                        "《${entry.track.title}》已经在音乐馆里"
+                    } else {
+                        "已保存到音乐馆：《${entry.track.title}》"
+                    }
+                )
+            } catch (error: Throwable) {
+                _messages.tryEmit("保存失败，请稍后再试")
+            } finally {
+                audio?.delete()
+                val remaining = synchronized(onlineSaving) {
+                    onlineSaving.remove(key)
+                    onlineSaving.toSet()
+                }
+                _onlineSavingKeys.value = remaining
+            }
+        }
+    }
+
+    /**
+     * After a successful save the still-playing online item is swapped for the
+     * imported local file at the same position, so the rest of the session is
+     * counted on the library track that just appeared in 音乐馆.
+     */
+    private fun switchPlaybackToLocalTrack(onlineKey: String, localId: String) {
+        val player = _controller.value ?: return
+        if (player.currentMediaItem?.mediaId != onlineKey) return
+        val index = player.currentMediaItemIndex
+        if (index < 0) return
+        val local = repository.tracks.value.firstOrNull { it.id == localId } ?: return
+        val position = player.currentPosition
+        val wasPlaying = player.isPlaying
+        runCatching {
+            player.replaceMediaItem(index, toMediaItem(local))
+            player.seekTo(index, position.coerceAtLeast(0L))
+            if (wasPlaying) player.play()
+        }
     }
 
     fun togglePlayback() {
@@ -432,6 +647,122 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
         _messages.tryEmit("听歌统计已归零")
     }
 
+    /** Saves a migration ZIP through the system document picker. */
+    fun saveMigrationFile(uri: Uri) {
+        startMigration(
+            initialLabel = "正在导出迁移文件",
+            successMessage = { summary ->
+                "迁移文件已保存：${summary.tracks} 首歌曲 · ${summary.playlists} 个歌单"
+            }
+        ) { app, report ->
+            DataMigration.exportToUri(app, repository, uri, report)
+        }
+    }
+
+    /**
+     * Builds the ZIP in cache and hands it to the Android share sheet, which is
+     * the quickest route to Nearby Share, Bluetooth, WeChat or a file manager.
+     */
+    fun shareMigrationFile() {
+        startMigration(
+            initialLabel = "正在准备迁移文件",
+            successMessage = {
+                "迁移文件已生成，请选择发送方式"
+            }
+        ) { app, report ->
+            val file = DataMigration.createShareArchive(app, repository, report)
+            launchMigrationShare(app, file)
+            MigrationSummary(
+                tracks = repository.tracks.value.size,
+                playlists = repository.playlists.value.size,
+                totalListeningMs = repository.stats.value.totalMs,
+                bytes = file.length()
+            )
+        }
+    }
+
+    /**
+     * Replaces the local library with a validated migration archive. Playback
+     * is stopped first because the old private audio files are being replaced.
+     */
+    fun importMigrationFile(uri: Uri) {
+        startMigration(
+            initialLabel = "正在导入迁移文件",
+            stopPlayback = true,
+            successMessage = { summary ->
+                val desktopNote = if (repository.desktopLyricsEnabled.value) {
+                    "；桌面歌词需在新手机重新授权"
+                } else {
+                    ""
+                }
+                "已恢复 ${summary.tracks} 首歌曲 · ${summary.playlists} 个歌单 · " +
+                    "累计听歌 ${formatCompactDuration(summary.totalListeningMs)}$desktopNote"
+            }
+        ) { app, report ->
+            DataMigration.importFrom(app, repository, uri, report)
+        }
+    }
+
+    private fun startMigration(
+        initialLabel: String,
+        stopPlayback: Boolean = false,
+        successMessage: (MigrationSummary) -> String,
+        block: suspend (Application, (MigrationProgress) -> Unit) -> MigrationSummary
+    ) {
+        if (migrationJob?.isActive == true) {
+            _messages.tryEmit("正在处理迁移文件，请稍候")
+            return
+        }
+        if (importJob?.isActive == true) {
+            _messages.tryEmit("请先等待当前导入完成")
+            return
+        }
+        migrationJob = viewModelScope.launch {
+            _migrationProgress.value = MigrationProgress(initialLabel, 0f, "准备中")
+            if (stopPlayback) {
+                _controller.value?.let { player ->
+                    player.pause()
+                    player.stop()
+                    player.clearMediaItems()
+                }
+            }
+            val report: (MigrationProgress) -> Unit = { progress ->
+                _migrationProgress.value = progress
+            }
+            try {
+                val summary = block(getApplication(), report)
+                _messages.tryEmit(successMessage(summary))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _messages.tryEmit(
+                    error.message?.takeIf { it.isNotBlank() }
+                        ?: "迁移失败，请确认备份文件完整"
+                )
+            } finally {
+                _migrationProgress.value = null
+            }
+        }
+    }
+
+    private fun launchMigrationShare(app: Application, file: File) {
+        val uri = FileProvider.getUriForFile(
+            app,
+            "${app.packageName}.fileprovider",
+            file
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = DataMigration.MIME_TYPE
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("CatMusic migration", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "发送 CatMusic 迁移文件").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        app.startActivity(chooser)
+    }
+
     fun updateTrackMetadata(track: Track, title: String, artist: String, album: String) {
         repository.updateTrackMetadata(track.id, title, artist, album)
         _messages.tryEmit("歌曲信息已保存")
@@ -468,6 +799,43 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
         repository.moveTrackInPlaylist(playlistId, trackId, offset)
     }
 
+    fun removeOnlineFavorite(key: String) {
+        repository.removeOnlineFavorite(key)
+        _messages.tryEmit("已取消收藏")
+    }
+
+    fun createOnlinePlaylist(name: String): Playlist? {
+        val playlist = repository.createOnlinePlaylist(name)
+        if (playlist == null) {
+            _messages.tryEmit("无法创建在线歌单，请检查名称或数量")
+        } else {
+            _messages.tryEmit("在线歌单「${playlist.name}」已创建")
+        }
+        return playlist
+    }
+
+    fun renameOnlinePlaylist(playlistId: String, name: String) {
+        if (repository.renameOnlinePlaylist(playlistId, name)) {
+            _messages.tryEmit("在线歌单已重命名")
+        }
+    }
+
+    fun deleteOnlinePlaylist(playlistId: String) {
+        repository.deleteOnlinePlaylist(playlistId)
+        _messages.tryEmit("在线歌单已删除，收藏的歌曲仍在「全部收藏」里")
+    }
+
+    fun addFavoritesToOnlinePlaylist(playlistId: String, keys: List<String>) {
+        val added = repository.addFavoritesToOnlinePlaylist(playlistId, keys)
+        _messages.tryEmit(
+            if (added > 0) "已加入在线歌单" else "这些歌曲已经在该歌单里了"
+        )
+    }
+
+    fun removeFavoriteFromOnlinePlaylist(playlistId: String, key: String) {
+        repository.removeFavoriteFromOnlinePlaylist(playlistId, key)
+    }
+
     fun setAudioReactiveEnabled(enabled: Boolean) {
         repository.setAudioReactiveEnabled(enabled)
     }
@@ -484,6 +852,10 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
         repository.setLyricTranslationMode(mode)
     }
 
+    fun setLyricMotionStyle(motion: LyricMotionStyle) {
+        repository.setLyricMotionStyle(motion)
+    }
+
     fun setFadeInMs(value: Int) {
         repository.setFadeInMs(value)
     }
@@ -498,6 +870,13 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
 
     fun setDesktopLyricsConfig(config: DesktopLyricsConfig) {
         repository.setDesktopLyricsConfig(config)
+    }
+
+    /** Locked lyrics ignore every touch; unlock happens from the notification. */
+    fun setDesktopLyricsLocked(locked: Boolean) {
+        repository.setDesktopLyricsConfig(
+            repository.desktopLyricsConfig.value.copy(locked = locked)
+        )
     }
 
     fun setLibraryLayoutStyle(style: LibraryLayoutStyle) {
@@ -601,10 +980,15 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun toMediaItem(track: Track): MediaItem {
+        val extras = Bundle().apply {
+            track.lyricsFile?.let { putString(OnlinePlayback.EXTRA_LYRICS_FILE, it) }
+            track.sourceName?.let { putString(OnlinePlayback.EXTRA_SOURCE_NAME, it) }
+        }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album)
+            .setExtras(extras)
             .apply {
                 repository.artworkFile(track.artworkFile)?.let {
                     setArtworkUri(Uri.fromFile(it))
@@ -615,6 +999,7 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
         return MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(track.uri)
+            .apply { track.mimeType?.let { setMimeType(it) } }
             .setMediaMetadata(metadata)
             .build()
     }
@@ -631,5 +1016,6 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
 
     companion object {
         private const val TAG = "CatMusicViewModel"
+        private const val RESOLVE_TIMEOUT_MS = 15_000L
     }
 }

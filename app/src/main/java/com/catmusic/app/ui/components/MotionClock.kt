@@ -1,5 +1,11 @@
 package com.catmusic.app.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -10,6 +16,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import com.catmusic.app.data.AdaptiveMotion
 import com.catmusic.app.data.LyricFrameRate
+import kotlin.math.PI
 
 /** Current refresh-rate policy, used by loops that choose their own cadence. */
 val LocalMotionFrameRate = staticCompositionLocalOf { LyricFrameRate.ADAPTIVE }
@@ -58,4 +65,25 @@ fun rememberAdaptiveMotionNanos(
         }
     }
     return frameNanos
+}
+
+/**
+ * Shared phase for the floating lyric motion. The state is read inside
+ * graphicsLayer / Canvas lambdas, so it shifts layers without recomposing or
+ * re-laying out any text while the rail is visibly moving.
+ */
+@Composable
+fun rememberLyricFloatPhase(enabled: Boolean): State<Float> {
+    val idle = remember { mutableFloatStateOf(0f) }
+    if (!enabled) return idle
+    val transition = rememberInfiniteTransition(label = "lyricFloat")
+    return transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (PI * 2.0).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(5600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "lyricFloatPhase"
+    )
 }

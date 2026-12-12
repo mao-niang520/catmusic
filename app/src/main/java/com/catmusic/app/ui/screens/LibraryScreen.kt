@@ -80,7 +80,6 @@ import com.catmusic.app.R
 import com.catmusic.app.data.LibraryLayoutStyle
 import com.catmusic.app.data.ListeningStats
 import com.catmusic.app.data.Track
-import com.catmusic.app.ui.components.AppLogo
 import com.catmusic.app.ui.components.CatMascot
 import com.catmusic.app.ui.components.CoverArt
 import com.catmusic.app.ui.components.EmptyHint
@@ -103,6 +102,11 @@ import com.catmusic.app.ui.theme.CatPeach
 import com.catmusic.app.ui.theme.CatTextSecondary
 import com.catmusic.app.ui.theme.CatTextTertiary
 import com.catmusic.app.ui.theme.CatViolet
+import com.catmusic.app.ui.components.MainEnterAnimation
+import com.catmusic.app.ui.components.MainEnterPhase
+import com.catmusic.app.ui.components.MainEnterTimeline
+import com.catmusic.app.ui.components.mainEnter
+import com.catmusic.app.ui.components.mainEnterBlur
 import com.catmusic.app.ui.theme.GlassBorder
 import com.catmusic.app.ui.theme.GlassBorderBright
 import com.catmusic.app.util.formatCompactDuration
@@ -129,7 +133,8 @@ fun LibraryScreen(
     onDeleteTrack: (Track) -> Unit,
     onOpenTrackInfo: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    entry: MainEnterAnimation? = null
 ) {
     val currentTrackId = player.currentMediaId
     val isPlaying = player.isPlaying
@@ -156,24 +161,30 @@ fun LibraryScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item(key = "header") {
-            LibraryHeader(trackCount = tracks.size, onShowImport = onShowImport)
+            EnterBox(entry?.chrome(0)) {
+                LibraryHeader(trackCount = tracks.size, onShowImport = onShowImport)
+            }
         }
 
         if (tracks.isNotEmpty()) {
             item(key = "search") {
-                SearchField(
-                    query = query,
-                    onQueryChange = { query = it },
-                    modifier = Modifier.padding(top = 2.dp)
-                )
+                EnterBox(entry?.chrome(1)) {
+                    SearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
             }
             if (query.isBlank()) {
                 item(key = "today") {
-                    TodayListeningCard(
-                        statsFlow = statsFlow,
-                        trackCount = tracks.size,
-                        isPlaying = isPlaying
-                    )
+                    EnterBox(entry?.chrome(2)) {
+                        TodayListeningCard(
+                            statsFlow = statsFlow,
+                            trackCount = tracks.size,
+                            isPlaying = isPlaying
+                        )
+                    }
                 }
                 if (featured != null && layoutStyle == LibraryLayoutStyle.LIST) {
                     item(key = "featured") {
@@ -181,54 +192,61 @@ fun LibraryScreen(
                             track = featured,
                             isCurrent = featured.id == currentTrackId,
                             isPlaying = isPlaying && featured.id == currentTrackId,
-                            onClick = { onTrackAction(featured) }
+                            onClick = { onTrackAction(featured) },
+                            entry = entry
                         )
                     }
                 }
             }
             item(key = "section") {
-                SectionHeader(
-                    title = if (query.isBlank()) "全部音乐" else "搜索结果",
-                    subtitle = if (query.isBlank()) {
-                        if (layoutStyle == LibraryLayoutStyle.VINYL) {
-                            "共 ${tracks.size} 首 · 方形唱片架"
+                EnterBox(entry?.chrome(3)) {
+                    SectionHeader(
+                        title = if (query.isBlank()) "全部音乐" else "搜索结果",
+                        subtitle = if (query.isBlank()) {
+                            if (layoutStyle == LibraryLayoutStyle.VINYL) {
+                                "共 ${tracks.size} 首 · 方形唱片架"
+                            } else {
+                                "共 ${tracks.size} 首 · 按最近导入排序"
+                            }
                         } else {
-                            "共 ${tracks.size} 首 · 按最近导入排序"
-                        }
-                    } else {
-                        "找到 ${filteredTracks.size} 首"
-                    },
-                    trailing = if (query.isBlank()) {
-                        {
-                            LibraryLayoutSwitch(
-                                selected = layoutStyle,
-                                onSelect = onChangeLayoutStyle
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                            "找到 ${filteredTracks.size} 首"
+                        },
+                        trailing = if (query.isBlank()) {
+                            {
+                                LibraryLayoutSwitch(
+                                    selected = layoutStyle,
+                                    onSelect = onChangeLayoutStyle
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
             }
             if (filteredTracks.isEmpty()) {
                 item(key = "search-empty") {
-                    EmptyHint(
-                        title = "没有找到匹配的歌曲",
-                        description = "试试歌名、歌手或专辑的另一个关键词",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 42.dp)
-                    )
+                    EnterBox(entry?.content(0)) {
+                        EmptyHint(
+                            title = "没有找到匹配的歌曲",
+                            description = "试试歌名、歌手或专辑的另一个关键词",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 42.dp)
+                        )
+                    }
                 }
             } else if (query.isBlank() && layoutStyle == LibraryLayoutStyle.VINYL) {
                 item(key = "vinyl-shelf") {
-                    VinylShelf(
-                        tracks = tracks,
-                        player = player,
-                        onPlayTrack = onTrackAction,
-                        modifier = Modifier.animateItemPlacement()
-                    )
+                    EnterBox(entry?.content(0)) {
+                        VinylShelf(
+                            tracks = tracks,
+                            player = player,
+                            onPlayTrack = onTrackAction,
+                            modifier = Modifier.animateItemPlacement()
+                        )
+                    }
                 }
                 item(key = "footer") {
                     LibraryFooter(
@@ -242,17 +260,26 @@ fun LibraryScreen(
                     key = { _, track -> track.id }
                 ) { index, track ->
                     val isCurrent = track.id == currentTrackId
-                    TrackRow(
-                        track = track,
-                        index = index,
-                        isCurrent = isCurrent,
-                        isPlaying = isPlaying && isCurrent,
-                        onClick = { onTrackAction(track) },
-                        onDelete = { onDeleteTrack(track) },
-                        onOpenInfo = { onOpenTrackInfo(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        modifier = Modifier.animateItemPlacement()
-                    )
+                    val rowEntry = if (
+                        entry != null &&
+                        index < MainEnterTimeline.MaxStaggeredContentItems
+                    ) {
+                        entry.content(index)
+                    } else {
+                        null
+                    }
+                    EnterBox(rowEntry) {
+                        TrackRow(
+                            track = track,
+                            isCurrent = isCurrent,
+                            isPlaying = isPlaying && isCurrent,
+                            onClick = { onTrackAction(track) },
+                            onDelete = { onDeleteTrack(track) },
+                            onOpenInfo = { onOpenTrackInfo(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            modifier = Modifier.animateItemPlacement()
+                        )
+                    }
                 }
                 item(key = "footer") {
                     LibraryFooter(
@@ -263,8 +290,29 @@ fun LibraryScreen(
             }
         } else {
             item(key = "empty") {
-                EmptyLibrary(onShowImport = onShowImport)
+                EnterBox(entry?.chrome(0)) {
+                    EmptyLibrary(onShowImport = onShowImport)
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun EnterBox(
+    phase: MainEnterPhase?,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    if (phase == null) {
+        content()
+    } else {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .mainEnter(phase)
+        ) {
+            content()
         }
     }
 }
@@ -290,27 +338,11 @@ private fun LibraryHeader(trackCount: Int, onShowImport: () -> Unit) {
     }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AppLogo(size = 44.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "CAT MUSIC",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 3.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = CatLime
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "本地音乐 · 在线轻听",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CatTextTertiary
-                )
-            }
             Column(
-                modifier = Modifier.padding(end = 9.dp),
-                horizontalAlignment = Alignment.End
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 2.dp),
+                horizontalAlignment = Alignment.Start
             ) {
                 Text(
                     text = timeText,
@@ -441,13 +473,52 @@ private fun FeaturedTrackCard(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    entry: MainEnterAnimation? = null
 ) {
     val palette = remember(track.id) { coverPalette(track.id) }
+    // 首页的主视觉也走同一条时间轴：玻璃底板 → 封面 → 文本 → 操作按钮。
+    val basePhase = entry?.background()
+    val coverPhase = entry?.cover()
+    val titlePhase = entry?.text(0, isTitle = true)
+    val artistPhase = entry?.text(1)
+    val labelPhase = entry?.text(2)
+    val actionPhase = entry?.control(0)
+    val coverModifier = if (coverPhase == null) {
+        Modifier.size(86.dp)
+    } else {
+        Modifier
+            .size(86.dp)
+            .mainEnter(coverPhase)
+            .mainEnterBlur(coverPhase)
+    }
+    val titleModifier = if (titlePhase == null) {
+        Modifier
+    } else {
+        Modifier.mainEnter(titlePhase).mainEnterBlur(titlePhase)
+    }
+    val artistModifier = if (artistPhase == null) {
+        Modifier
+    } else {
+        Modifier.mainEnter(artistPhase)
+    }
+    val labelModifier = if (labelPhase == null) {
+        Modifier
+    } else {
+        Modifier.mainEnter(labelPhase)
+    }
+    val actionModifier = if (actionPhase == null) {
+        Modifier
+    } else {
+        Modifier.mainEnter(actionPhase)
+    }
+    val cardModifier = Modifier
+        .fillMaxWidth()
+        .then(if (basePhase == null) Modifier else Modifier.mainEnter(basePhase))
+        .bouncyClickable(pressScale = 0.982f, onClick = onClick)
+
     GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .bouncyClickable(pressScale = 0.982f, onClick = onClick),
+        modifier = cardModifier,
         shape = RoundedCornerShape(28.dp),
         contentPadding = PaddingValues(13.dp),
         borderColors = listOf(
@@ -461,22 +532,25 @@ private fun FeaturedTrackCard(
                 artworkFile = track.artworkFile,
                 seed = track.id,
                 cornerRadius = 21.dp,
-                modifier = Modifier.size(86.dp)
+                modifier = coverModifier
             )
             Spacer(Modifier.width(15.dp))
             Column(Modifier.weight(1f)) {
-                TinyLabel(
-                    text = if (isCurrent) "正在播放" else "最近加入",
-                    color = palette.last(),
-                    background = palette.last().copy(alpha = 0.12f)
-                )
+                Box(labelModifier) {
+                    TinyLabel(
+                        text = if (isCurrent) "正在播放" else "最近加入",
+                        color = palette.last(),
+                        background = palette.last().copy(alpha = 0.12f)
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = CatCream,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = titleModifier
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
@@ -484,13 +558,15 @@ private fun FeaturedTrackCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = CatTextTertiary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = artistModifier
                 )
             }
             Spacer(Modifier.width(10.dp))
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .then(actionModifier)
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
@@ -602,7 +678,6 @@ private fun SearchField(
 @Composable
 private fun TrackRow(
     track: Track,
-    index: Int,
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
@@ -611,28 +686,12 @@ private fun TrackRow(
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var appeared by remember(track.id) { mutableStateOf(false) }
-    LaunchedEffect(track.id) { appeared = true }
-    val entryAlpha by animateFloatAsState(
-        targetValue = if (appeared) 1f else 0f,
-        animationSpec = tween(durationMillis = 420, delayMillis = (index.coerceAtMost(10) * 22)),
-        label = "rowAlpha"
-    )
-    val entryOffset by animateFloatAsState(
-        targetValue = if (appeared) 0f else 16f,
-        animationSpec = tween(durationMillis = 420, delayMillis = (index.coerceAtMost(10) * 22)),
-        label = "rowOffset"
-    )
     var menuOpen by remember(track.id) { mutableStateOf(false) }
     val accent = remember(track.id) { coverPalette(track.id).last() }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                alpha = entryAlpha
-                translationY = entryOffset.dp.toPx()
-            }
             .clip(RoundedCornerShape(21.dp))
             .background(
                 if (isCurrent) {

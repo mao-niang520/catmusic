@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -24,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -73,6 +77,12 @@ private fun GlassMenuSurface(
 ) {
     val popupView = LocalView.current
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    // In a short landscape window the player menu has more rows than the
+    // screen can show at once. Cap the glass panel and let its rows scroll,
+    // otherwise the last entries are clipped and unreachable.
+    val maxMenuHeight = (configuration.screenHeightDp.dp - 96.dp)
+        .coerceAtLeast(200.dp)
     DisposableEffect(popupView, revealBackdrop) {
         if (revealBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             enableSystemBackdropBlur(popupView, with(density) { 22.dp.roundToPx() })
@@ -100,6 +110,7 @@ private fun GlassMenuSurface(
     Box(
         modifier = Modifier
             .widthIn(min = 222.dp, max = 322.dp)
+            .heightIn(max = maxMenuHeight)
             .shadow(22.dp, shape, clip = false)
             .clip(shape)
             .background(panel)
@@ -175,7 +186,9 @@ private fun GlassMenuSurface(
             )
         }
         Column(
-            modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp),
+            modifier = Modifier
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .verticalScroll(rememberScrollState()),
             content = content
         )
     }
