@@ -674,12 +674,12 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                         .fillMaxHeight(),
                     transitionSpec = {
                         val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                        (fadeIn(tween(280)) + androidx.compose.animation.slideInHorizontally(
-                            animationSpec = tween(380, easing = FastOutSlowInEasing)
+                        (fadeIn(tween(240)) + androidx.compose.animation.slideInHorizontally(
+                            animationSpec = tween(300, easing = FastOutSlowInEasing)
                         ) { fullWidth -> direction * fullWidth / 10 })
                             .togetherWith(
-                                fadeOut(tween(150)) + androidx.compose.animation.slideOutHorizontally(
-                                    animationSpec = tween(260)
+                                fadeOut(tween(140)) + androidx.compose.animation.slideOutHorizontally(
+                                    animationSpec = tween(220, easing = FastOutSlowInEasing)
                                 ) { fullWidth -> -direction * fullWidth / 14 }
                             )
                     },
@@ -825,7 +825,11 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                             modifier = Modifier.fillMaxSize(),
                             active = selectedTab == AppTab.Online,
                             onExit = { selectedTab = AppTab.Library },
-                            onOnlinePlaybackStarted = viewModel::pausePlayback
+                            onOnlinePlaybackStarted = viewModel::pausePlayback,
+                            onPlayAccountPlaylist = { favorites ->
+                                viewModel.playAccountPlaylist(favorites)
+                                playerOpen = true
+                            }
                         )
                     }
                 }

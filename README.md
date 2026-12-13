@@ -1,16 +1,16 @@
-# CatMusic 1.35.10
+# CatMusic 1.36.0
 
 一只爱听歌的猫。CatMusic 是一个本地优先的 Android 音乐播放器，使用 Kotlin + Jetpack Compose + Media3 构建；本地曲库、歌词、歌单与统计只保存在设备上，另有一个基于 MusicDL 轻听的「在线」页，可搜索、试听并按键选音质保存歌曲。
 
-<p align="center">
-  <img src="docs/images/soundfield.jpg" width="390" alt="CatMusic 全屏星潮声场">
-  <img src="docs/images/soundfield-landscape.jpg" width="640" alt="CatMusic 横屏声场与歌词">
-</p>
-<p align="center"><sub>原创 WebGL 声场演示 · 合成封面与演示歌词，非真实专辑或歌词</sub></p>
+> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪开关、在线收藏/歌单、账号扫码登录、登录歌单直接播放、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.10.0 安装包见 `desktop/release/`。
 
-> 桌面版 v1.9.0 也在这个仓库里：[`desktop/`](desktop/README.md)。
+## 1.36.0 的主要变化
 
-> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪开关、在线收藏/歌单、网易云/QQ 扫码登录与「我的歌单」导入、换机迁移）在 [`desktop/`](desktop/README.md)，v1.9.0 安装包未随源码提交，可在 `desktop/` 下执行 `pnpm install` 与 `pnpm run dist` 构建。
+- **手机端账号登录**：在线音乐页右上角新增「账号」，支持网易云音乐和 QQ 音乐。登录在应用内 WebView 完成，扫码后自动捕获 `MUSIC_U` / `qqmusic_key` 等凭证，只保存在应用私有 `SharedPreferences`，不写日志、不随迁移导出；可退出或重新登录。
+- **登录后播放账号歌单**：账号登录后可读取「我的歌单」，点一张歌单会立即开始播放；第一首优先解析、prepare 并起播，其余歌曲按顺序在后台以 3 路并发增量加入 Media3 队列，避免一次解析 200+ 首导致等待或卡顿。
+- **登录态解析音源**：网易云登录后优先尝试官方 `enhance/player/url`，QQ 音乐使用账号 Cookie 取播放地址；VIP / 版权仍取决于账号本身权益，未登录搜索和播放完全不受影响。
+- **动画与刷新率**：`MainActivity` 按当前屏幕刷新率申请 60–120Hz，页面切换改为 240–300ms 淡入 + 轻微滑入；账号歌单的网络、JSON 与解析全部放到 `Dispatchers.IO`，列表使用 `LazyColumn`，减少主线程阻塞。
+- **无设备说明**：本轮没有连接手机或模拟器，登录、账号歌单和刷新率只完成编译、签名与包内容验证；首次真机扫码、起播、切歌需要实测。
 
 ## 1.35.10 的主要变化
 
@@ -211,7 +211,7 @@
 
 ## 1.29.1 的主要变化
 
-- **更换赞赏码**：支持 CatMusic 弹窗中的收款码替换为新版赞赏码，并按方形 1:1 完整显示。本地备份只在仓库外保存，不上传公开仓库。
+- **更换赞赏码**：支持 CatMusic 弹窗中的收款码替换为新版赞赏码，并按方形 1:1 完整显示。本地备份仍只保存在 `D:\catmusic-private`，不上传公开仓库。
 
 ## 1.29.0 的主要变化
 
@@ -280,23 +280,23 @@ Kotlin 侧 `app/src/main/java/com/catmusic/app/ui/screens/SoundFieldScreen.kt` �
 - 处理 Android 返回键：先关闭页面内菜单/校准，再次返回退出音浪。
 - 12 秒内没有 `ready` 时回退到原生歌词页。
 
-旧的 `SonicLyricsScreen.kt`、`app/src/main/assets/sonic/**`、`sonic-web/**` 及 Three.js/Sonic 许可证已从工程移除；备份只在仓库外保存，不随 APK 或公开仓库分发。
+旧的 `SonicLyricsScreen.kt`、`app/src/main/assets/sonic/**`、`sonic-web/**` 及 Three.js/Sonic 许可证已从工程移除；备份仅保存在 `D:\catmusic-private\sonic-topography-backup-2026-11-01`，不随 APK 或公开仓库分发。
 
 ## 安装与升级
 
 最终 APK：
 
 ```
-app/build/outputs/apk/release/CatMusic-v1.35.10.apk
+D:\catmusic\release\CatMusic-v1.36.0.apk
 ```
 
-- 版本：`versionCode 76` / `versionName 1.35.10`
-- SHA-256：`58FB7F46C1C29F31CFBBC271ADCD3629F8CE5E358E3976FC779CDC9A2B62BD6C`
-- 大小：4,507,893 字节
-- 签名密钥不随仓库分发；公开源码构建请使用自己的 keystore。
+- 版本：`versionCode 77` / `versionName 1.36.0`
+- SHA-256：`F3B71B1A0FE0B7AB432145887131FA8EADC0FDCE00D679A2B969F52182DCC00C`
+- 大小：4,540,661 字节
+- 使用原 `keystore/catmusic-release.jks` 签名；签名证书 SHA-256 仍是 `2f6c7f911a0f4b19762384fef6993a531d31d4da0ba305f6621d8943ad0a8402`。
 
 ```powershell
-adb install -r "app/build/outputs/apk/release/CatMusic-v1.35.10.apk"
+adb install -r "D:\catmusic\release\CatMusic-v1.36.0.apk"
 ```
 
 Android 13 及以上首次进入会请求通知权限，用于在通知栏 / Vivo OriginOS 灵动岛显示媒体播放信息；不授权仍可正常播放，只是系统媒体卡片可能不出现。桌面歌词另外需要系统悬浮窗权限，只有手动点播放页的「浮」或媒体通知的「桌面歌词」时才会请求授权。
@@ -320,12 +320,12 @@ Android 13 及以上首次进入会请求通知权限，用于在通知栏 / Viv
 
 ## 构建
 
-环境：JDK 17 或 21、Android SDK Platform 36 / Build Tools 36、Gradle Wrapper。
+环境：JDK 17 或 21（作者使用 `D:\java21`）、Android SDK Platform 36 / Build Tools 36、Gradle Wrapper。
 
 ```powershell
-$env:JAVA_HOME='C:\Program Files\Java\jdk-21'
-$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
-Set-Location <你的 CatMusic 仓库目录>
+$env:JAVA_HOME='D:\java21'
+$env:ANDROID_HOME='D:\android-sdk-godot'
+Set-Location D:\catmusic
 .\gradlew.bat :app:lintRelease :app:assembleRelease
 ```
 

@@ -22,8 +22,8 @@ android {
         applicationId = "com.catmusic.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 76
-        versionName = "1.35.10"
+        versionCode = 77
+        versionName = "1.36.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -117,4 +117,3 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
-

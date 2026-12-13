@@ -11,6 +11,7 @@ import './styles/lyrics.css'
 import './styles/background.css'
 import './styles/online.css'
 import './styles/home-stage.css'
+import './styles/motion.css'
 
 const isLyricsWindow = window.location.hash.startsWith('#/desktop-lyrics')
 if (isLyricsWindow) document.documentElement.classList.add('is-lyrics-window')

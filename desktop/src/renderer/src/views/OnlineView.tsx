@@ -55,6 +55,7 @@ export function OnlineView(): JSX.Element {
   const onlinePlaylists = useLibrary((s) => s.onlinePlaylists)
   const settings = useLibrary((s) => s.settings)
   const registerOnlineTrack = useLibrary((s) => s.registerOnlineTrack)
+  const registerOnlineTracks = useLibrary((s) => s.registerOnlineTracks)
   const toggleOnlineFavorite = useLibrary((s) => s.toggleOnlineFavorite)
   const createOnlinePlaylist = useLibrary((s) => s.createOnlinePlaylist)
   const renameOnlinePlaylist = useLibrary((s) => s.renameOnlinePlaylist)
@@ -150,8 +151,13 @@ export function OnlineView(): JSX.Element {
         sourceId: data.sourceId,
         cover: data.cover
       })
-      setPlaylistId(id)
-      showToast(`已导入「${data.name}」 · ${data.tracks.length} 首`, 'success')
+      if (data.tracks.length === 0) {
+        setPlaylistId(id)
+        showToast(`「${data.name}」里还没有可播放的歌曲`, 'info')
+        return
+      }
+      showToast(`正在播放「${data.name}」 · ${data.tracks.length} 首`, 'success')
+      playList(data.tracks)
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导入歌单失败', 'error')
     } finally {
@@ -200,7 +206,7 @@ export function OnlineView(): JSX.Element {
   function playList(tracks: OnlineTrack[], startIndex = 0): void {
     if (tracks.length === 0) return
     const placeholders = tracks.map(onlinePlaceholder)
-    for (const placeholder of placeholders) registerOnlineTrack(placeholder)
+    registerOnlineTracks(placeholders)
     usePlayer.getState().playQueue(
       placeholders.map((item) => item.id),
       startIndex
@@ -630,7 +636,7 @@ export function OnlineView(): JSX.Element {
           <div className="online-section-head">
             <div>
               <h2>我的歌单</h2>
-              <p>从已登录账号读取，点一下导入到本机在线歌单。</p>
+              <p>从已登录账号读取，点一下直接播放，并保存到本机在线歌单。</p>
             </div>
             <span className="online-section-note">
               {accountListsLoading ? '正在读取…' : `${accountLists.length} 个`}
@@ -659,7 +665,7 @@ export function OnlineView(): JSX.Element {
                       </span>
                     </span>
                     <span className="online-account-card-action">
-                      {importingAccount === key ? '导入中…' : '导入'}
+                      {importingAccount === key ? '读取中…' : '播放'}
                     </span>
                   </button>
                 )

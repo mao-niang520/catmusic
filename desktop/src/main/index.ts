@@ -75,6 +75,9 @@ const backupImportFile = argValue('backup-import')
 
 app.setName('CatMusic')
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+app.commandLine.appendSwitch('enable-gpu-rasterization')
+app.commandLine.appendSwitch('enable-zero-copy')
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
 
 let store: Store
 let media: MediaServer
@@ -216,7 +219,8 @@ async function createLyricsWindow(): Promise<BrowserWindow> {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
-      webSecurity: true
+      webSecurity: true,
+      backgroundThrottling: false
     }
   })
   lyricsWin.setAlwaysOnTop(true, 'screen-saver')
@@ -714,7 +718,8 @@ async function createWindow(): Promise<void> {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
-      webSecurity: true
+      webSecurity: true,
+      backgroundThrottling: false
     }
   })
 

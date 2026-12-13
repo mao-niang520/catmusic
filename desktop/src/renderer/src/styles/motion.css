@@ -1,0 +1,244 @@
+/* Motion & rendering polish (1.10)
+   Keep every transition on compositor-friendly properties: opacity and transform.
+   Durations stay in the 140–280ms band so navigation feels immediate, never floaty. */
+
+:root {
+  --motion-fast: 140ms;
+  --motion-base: 220ms;
+  --motion-slow: 320ms;
+  --ease-smooth: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  text-rendering: optimizeSpeed;
+}
+
+/* ── Page changes ─────────────────────────────────────── */
+.view-stage {
+  min-height: 100%;
+  animation: view-enter var(--motion-base) var(--ease-smooth) both;
+  transform-origin: 50% 18%;
+  backface-visibility: hidden;
+}
+
+.view-stage.is-player {
+  height: 100%;
+  min-height: 0;
+  animation-name: player-enter;
+}
+
+.content-player > .view-stage {
+  height: 100%;
+}
+
+@keyframes view-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes player-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ── Navigation ───────────────────────────────────────── */
+.side-item {
+  position: relative;
+  transition:
+    background var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-standard);
+}
+.side-item:hover {
+  transform: translate3d(2px, 0, 0);
+}
+.side-item:active {
+  transform: translate3d(1px, 0, 0) scale(0.992);
+}
+.side-item.active::before {
+  transform-origin: 50% 50%;
+  animation: nav-pip var(--motion-base) var(--ease-smooth) both;
+}
+@keyframes nav-pip {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+.side-playlist {
+  transition:
+    background var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-standard);
+}
+.side-playlist:hover {
+  transform: translate3d(2px, 0, 0);
+}
+.side-playlist:active {
+  transform: scale(0.995);
+}
+
+/* ── Controls, cards, rows ────────────────────────────── */
+.btn,
+.pill,
+.icon-btn,
+.online-tabs button,
+.online-source-filter button,
+.seg button {
+  transition:
+    background var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) ease;
+}
+.btn:active,
+.pill:active,
+.icon-btn:active {
+  transform: scale(0.97);
+}
+
+.online-account-card,
+.online-playlist-card,
+.album-card,
+.playlist-card,
+.mh-card {
+  transition:
+    transform var(--motion-base) var(--ease-smooth),
+    border-color var(--motion-fast) ease,
+    background var(--motion-fast) ease,
+    box-shadow var(--motion-base) var(--ease-smooth);
+}
+
+.online-account-card:hover .cover,
+.online-playlist-card:hover .cover,
+.album-card:hover .cover {
+  transform: scale(1.018);
+}
+.cover {
+  transition: transform var(--motion-slow) var(--ease-smooth);
+  transform-origin: 50% 50%;
+}
+
+.tt-row,
+.online-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 50px;
+  transition:
+    background var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-standard);
+}
+.tt-row:hover,
+.online-row:hover {
+  transform: translate3d(2px, 0, 0);
+}
+
+.online-tabs button.active,
+.online-source-filter button.active {
+  animation: chip-select var(--motion-base) var(--ease-smooth) both;
+}
+@keyframes chip-select {
+  from {
+    transform: scale(0.96);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+/* ── Dialogs ──────────────────────────────────────────── */
+.modal-backdrop,
+.auth-backdrop {
+  animation: veil-in var(--motion-base) ease both;
+}
+@keyframes veil-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.modal {
+  animation: dialog-in var(--motion-base) var(--ease-smooth) both;
+}
+.auth-card {
+  animation: dialog-in var(--motion-slow) var(--ease-smooth) both;
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.978);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.toast {
+  animation: toast-in var(--motion-base) var(--ease-smooth) both;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, 10px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+}
+
+/* ── Background cross-fade ────────────────────────────── */
+.app-bg {
+  transition:
+    opacity var(--motion-slow) ease,
+    background-color var(--motion-slow) ease;
+}
+
+/* Give long lists their own paint containment without trapping fixed overlays. */
+.library-list,
+.online-results {
+  contain: layout style;
+}
+
+/* Respect the OS accessibility preference. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+  .side-item:hover,
+  .tt-row:hover,
+  .online-row:hover,
+  .online-account-card:hover,
+  .online-playlist-card:hover {
+    transform: none;
+  }
+}

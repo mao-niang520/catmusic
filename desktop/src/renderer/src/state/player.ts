@@ -240,7 +240,10 @@ function beginTrack(id: string, autoplay: boolean): void {
       })
       .catch((err: unknown) => {
         if (token !== beginToken) return
-        const message = err instanceof Error ? err.message : '在线歌曲解析失败'
+        const raw = err instanceof Error ? err.message : '在线歌曲解析失败'
+        const message = raw
+          .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+          .replace(/^Error:\s*/i, '')
         usePlayer.setState({ buffering: false, playing: false, error: message })
       })
     return

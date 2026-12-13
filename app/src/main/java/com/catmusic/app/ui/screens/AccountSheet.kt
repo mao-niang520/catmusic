@@ -1,0 +1,603 @@
+package com.catmusic.app.ui.screens
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color as AndroidColor
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
+import com.catmusic.app.R
+import com.catmusic.app.data.AccountPlaylists
+import com.catmusic.app.data.AccountProfile
+import com.catmusic.app.data.AccountSession
+import com.catmusic.app.data.OnlineFavorite
+import com.catmusic.app.ui.theme.CatBg
+import com.catmusic.app.ui.theme.CatCream
+import com.catmusic.app.ui.theme.CatLime
+import com.catmusic.app.ui.theme.CatMint
+import com.catmusic.app.ui.theme.CatSurface
+import com.catmusic.app.ui.theme.CatSurfaceRaised
+import com.catmusic.app.ui.theme.CatTextPrimary
+import com.catmusic.app.ui.theme.CatTextSecondary
+import com.catmusic.app.ui.theme.CatTextTertiary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Account sheet for the online tab. Login is performed in a WebView so the
+ * original providers own the QR/password flow; CatMusic only reads the
+ * resulting session cookie and never sees the password.
+ */
+@Composable
+fun AccountSheet(
+    onDismiss: () -> Unit,
+    onPlayTracks: (List<OnlineFavorite>) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var platform by remember { mutableStateOf(AccountPlaylists.NETEASE) }
+    var profile by remember { mutableStateOf(AccountSession.load(context, platform)) }
+    var playlists by remember { mutableStateOf<List<AccountPlaylists.Playlist>>(emptyList()) }
+    var loadingPlaylists by remember { mutableStateOf(false) }
+    var loadingTracks by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var detectedCookie by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(platform) {
+        profile = AccountSession.load(context, platform)
+        playlists = emptyList()
+        error = null
+        notice = null
+        detectedCookie = null
+    }
+
+    LaunchedEffect(profile) {
+        val current = profile ?: return@LaunchedEffect
+        loadingPlaylists = true
+        error = null
+        val result = withContext(Dispatchers.IO) {
+            AccountPlaylists.playlists(context, current.platform)
+        }
+        loadingPlaylists = false
+        result.onSuccess { playlists = it }
+            .onFailure { error = it.message ?: "歌单加载失败" }
+    }
+
+    // While the provider's page is open, watch the private WebView cookie jar.
+    LaunchedEffect(platform, profile) {
+        if (profile != null) return@LaunchedEffect
+        var attempts = 0
+        while (isActive) {
+            val cookie = detectedCookie?.takeIf { AccountPlaylists.hasSession(platform, it) }
+                ?: sessionCookie(platform)
+            if (AccountPlaylists.hasSession(platform, cookie)) {
+                val result = withContext(Dispatchers.IO) {
+                    AccountPlaylists.loadProfile(context, platform, cookie)
+                }
+                val loaded = result.getOrNull()
+                if (loaded != null) {
+                    AccountSession.save(context, loaded)
+                    profile = loaded
+                    notice = "已登录 ${loaded.nickname}"
+                    break
+                } else {
+                    error = result.exceptionOrNull()?.message ?: "读取账号失败"
+                    attempts += 1
+                    if (attempts >= 3) break
+                    delay(2_000)
+                    continue
+                }
+            }
+            delay(900)
+        }
+    }
+
+    fun logout() {
+        AccountSession.clear(context, platform)
+        CookieManager.getInstance().removeAllCookies(null)
+        CookieManager.getInstance().flush()
+        profile = null
+        playlists = emptyList()
+        error = null
+        notice = "已退出账号"
+    }
+
+    fun openPlaylist(playlist: AccountPlaylists.Playlist) {
+        if (loadingTracks) return
+        scope.launch {
+            loadingTracks = true
+            error = null
+            val result = withContext(Dispatchers.IO) {
+                AccountPlaylists.tracks(context, platform, playlist.id)
+            }
+            loadingTracks = false
+            val tracks = result.getOrNull()
+            if (tracks.isNullOrEmpty()) {
+                error = result.exceptionOrNull()?.message
+                    ?: "这个歌单里没有可播放的歌曲"
+                return@launch
+            }
+            onPlayTracks(tracks)
+            onDismiss()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = CatBg,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.93f)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(top = 14.dp, bottom = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "账号与歌单",
+                        color = CatCream,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "登录后直接播放网易云 / QQ 音乐里的歌单",
+                        color = CatTextTertiary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_close),
+                    contentDescription = "关闭",
+                    tint = CatTextSecondary,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss)
+                        .padding(8.dp)
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            PlatformTabs(platform) { next ->
+                if (next != platform) {
+                    platform = next
+                    profile = AccountSession.load(context, next)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+
+            if (profile == null) {
+                LoginPane(
+                    platform = platform,
+                    onCookie = { detectedCookie = it },
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                AccountPane(
+                    profile = profile!!,
+                    playlists = playlists,
+                    loading = loadingPlaylists || loadingTracks,
+                    onLogout = ::logout,
+                    onPlaylist = ::openPlaylist,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            notice?.let {
+                Text(
+                    it,
+                    color = CatMint,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            error?.let {
+                Text(
+                    it,
+                    color = Color(0xFFFF9DB2),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            Text(
+                "会话只保存在本机应用私有空间；不会写入日志、导出或迁移备份。",
+                color = CatTextTertiary,
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlatformTabs(selected: String, onSelect: (String) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(15.dp))
+            .background(CatSurface)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        PlatformTab(
+            "网易云音乐",
+            selected == AccountPlaylists.NETEASE,
+            Modifier.weight(1f)
+        ) {
+            onSelect(AccountPlaylists.NETEASE)
+        }
+        PlatformTab(
+            "QQ 音乐",
+            selected == AccountPlaylists.QQ,
+            Modifier.weight(1f)
+        ) {
+            onSelect(AccountPlaylists.QQ)
+        }
+    }
+}
+
+@Composable
+private fun PlatformTab(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) CatSurfaceRaised else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) CatLime else CatTextSecondary,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LoginPane(
+    platform: String,
+    onCookie: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    Column(modifier.fillMaxWidth()) {
+        Text(
+            "用手机扫码，或在页面里登录",
+            color = CatCream,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            if (platform == AccountPlaylists.NETEASE) {
+                "打开网易云音乐网页版，扫码或账号登录后会自动读取歌单。"
+            } else {
+                "在 QQ 音乐网页版扫码或账号登录；登录完成后保持此页打开。"
+            },
+            color = CatTextTertiary,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
+        )
+        AndroidView(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 360.dp)
+                .weight(1f)
+                .clip(RoundedCornerShape(18.dp)),
+            factory = { ctx ->
+                val web = WebView(ctx)
+                web.apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(AndroidColor.rgb(10, 11, 14))
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        javaScriptCanOpenWindowsAutomatically = true
+                        setSupportMultipleWindows(false)
+                        mediaPlaybackRequiresUserGesture = false
+                        builtInZoomControls = false
+                        displayZoomControls = false
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        userAgentString =
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                                "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                                "Chrome/131.0.0.0 Safari/537.36"
+                    }
+                    CookieManager.getInstance().apply {
+                        setAcceptCookie(true)
+                        setAcceptThirdPartyCookies(web, true)
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest
+                        ): WebResourceResponse? {
+                            val host = request.url.host.orEmpty()
+                            val relevant = if (platform == AccountPlaylists.NETEASE) {
+                                host.endsWith("music.163.com")
+                            } else {
+                                host.endsWith("qq.com")
+                            }
+                            if (relevant) {
+                                val cookie = request.requestHeaders.entries
+                                    .firstOrNull { it.key.equals("Cookie", true) }
+                                    ?.value
+                                    .orEmpty()
+                                if (AccountPlaylists.hasSession(platform, cookie)) {
+                                    view.post { onCookie(cookie) }
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                    }
+                    loadUrl(loginUrl(platform))
+                }
+                web
+            },
+            onRelease = { view ->
+                runCatching {
+                    view.stopLoading()
+                    view.destroy()
+                }
+            }
+        )
+        Text(
+            "扫码完成后保持此页打开几秒，账号会自动出现。",
+            color = CatTextTertiary,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(top = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun AccountPane(
+    profile: AccountProfile,
+    playlists: List<AccountPlaylists.Playlist>,
+    loading: Boolean,
+    onLogout: () -> Unit,
+    onPlaylist: (AccountPlaylists.Playlist) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(CatSurface)
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AccountAvatar(profile)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(horizontal = 11.dp)
+            ) {
+                Text(
+                    profile.nickname,
+                    color = CatTextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (profile.platform == AccountPlaylists.QQ) "QQ 音乐" else "网易云音乐",
+                    color = CatTextTertiary,
+                    fontSize = 11.sp
+                )
+            }
+            Text(
+                "退出",
+                color = CatTextSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onLogout)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "我的歌单",
+                color = CatCream,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    color = CatLime,
+                    strokeWidth = 1.6.dp
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        if (playlists.isEmpty() && !loading) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(150.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("这个账号还没有公开歌单", color = CatTextTertiary, fontSize = 12.sp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(playlists, key = { it.id }) { playlist ->
+                    PlaylistRow(playlist) { onPlaylist(playlist) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountAvatar(profile: AccountProfile) {
+    AsyncImage(
+        model = profile.avatar,
+        contentDescription = null,
+        modifier = Modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(listOf(CatMint, CatLime))
+            ),
+        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+    )
+}
+
+@Composable
+private fun PlaylistRow(
+    playlist: AccountPlaylists.Playlist,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(15.dp))
+            .background(CatSurface)
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = playlist.cover,
+            contentDescription = null,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(CatSurfaceRaised),
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(horizontal = 11.dp)
+        ) {
+            Text(
+                playlist.name,
+                color = CatTextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${playlist.count} 首",
+                color = CatTextTertiary,
+                fontSize = 11.sp
+            )
+        }
+        Text(
+            "播放",
+            color = CatLime,
+            fontSize = 11.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(9.dp))
+                .background(Color(0x1AD9FF57))
+                .padding(horizontal = 9.dp, vertical = 6.dp)
+        )
+    }
+}
+
+private fun loginUrl(platform: String): String =
+    if (platform == AccountPlaylists.QQ) "https://y.qq.com/"
+    else "https://music.163.com/#/login"
+
+private fun sessionCookie(platform: String): String {
+    val manager = CookieManager.getInstance()
+    val urls = if (platform == AccountPlaylists.QQ) {
+        listOf("https://y.qq.com/", "https://qq.com/", "https://ptlogin2.qq.com/")
+    } else {
+        listOf("https://music.163.com/")
+    }
+    return urls.mapNotNull { manager.getCookie(it) }
+        .filter { it.isNotBlank() }
+        .joinToString("; ")
+}

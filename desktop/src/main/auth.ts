@@ -356,9 +356,11 @@ export async function accountPlaylists(source: AuthSource): Promise<AccountPlayl
   const res = await qq.user_playlist({ cookie })
   const raw: any = res?.body?.data ?? res?.body ?? {}
   const list: any[] =
+    raw?.v_playlist ??
     raw?.v_list ??
     raw?.playlists ??
     raw?.data?.v_list ??
+    raw?.data?.v_playlist ??
     raw?.data?.playlists ??
     raw?.data?.data?.v_list ??
     []
@@ -366,13 +368,17 @@ export async function accountPlaylists(source: AuthSource): Promise<AccountPlayl
   return list
     .map((item) => ({
       source: 'qq' as const,
-      id: String(item?.dissid ?? item?.tid ?? item?.dirId ?? item?.id ?? ''),
-      name: String(item?.dissname ?? item?.name ?? item?.title ?? 'QQ 音乐歌单'),
+      id: String(item?.tid ?? item?.dissid ?? item?.dirId ?? item?.id ?? ''),
+      name: String(item?.dirName ?? item?.dissname ?? item?.name ?? item?.title ?? 'QQ 音乐歌单'),
       cover:
-        typeof item?.logo === 'string' && item.logo
-          ? item.logo.replace(/^http:\/\//i, 'https://')
-          : null,
-      count: Number(item?.song_count ?? item?.songnum ?? item?.count ?? 0) || 0,
+        typeof item?.picUrl === 'string' && item.picUrl
+          ? item.picUrl.replace(/^http:\/\//i, 'https://')
+          : typeof item?.bigpicUrl === 'string' && item.bigpicUrl
+            ? item.bigpicUrl.replace(/^http:\/\//i, 'https://')
+            : typeof item?.logo === 'string' && item.logo
+              ? item.logo.replace(/^http:\/\//i, 'https://')
+              : null,
+      count: Number(item?.songNum ?? item?.song_count ?? item?.songnum ?? item?.count ?? 0) || 0,
       description: 'QQ 音乐 · 我的歌单'
     }))
     .filter((item) => item.id)

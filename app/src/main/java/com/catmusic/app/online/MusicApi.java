@@ -69,9 +69,44 @@ public final class MusicApi {
     private static final int MAX_RESULTS = 72;
     private static final int MAX_JSON_BYTES = 2_000_000;
     private static final long SEARCH_BUDGET_SECONDS = 24L;
+    /**
+     * Short-lived cookie for a single resolve. It is a ThreadLocal because
+     * every bridge task runs on its own worker and must never inherit another
+     * user's session. Callers clear it in a finally block.
+     */
+    private static final ThreadLocal<String> ACTIVE_COOKIE = new ThreadLocal<>();
 
     private static final Map<String, String> SOURCE_NAMES = new LinkedHashMap<>();
     private static final Set<String> VALID_SOURCES = new LinkedHashSet<>();
+
+    public static void setActiveCookie(String cookie) {
+        if (cookie == null || cookie.trim().isEmpty()) {
+            ACTIVE_COOKIE.remove();
+        } else {
+            ACTIVE_COOKIE.set(cookie.trim());
+        }
+    }
+
+    public static void clearActiveCookie() {
+        ACTIVE_COOKIE.remove();
+    }
+
+    private static String activeCookieFor(String url) {
+        String cookie = ACTIVE_COOKIE.get();
+        if (cookie == null || cookie.isEmpty()) return null;
+        try {
+            String host = new URL(url).getHost();
+            if (host == null) return null;
+            host = host.toLowerCase(Locale.ROOT);
+            if (host.equals("music.163.com") || host.endsWith(".music.163.com")
+                    || host.equals("qq.com") || host.endsWith(".qq.com")) {
+                return cookie;
+            }
+        } catch (Exception ignored) {
+            // A malformed URL will fail in the request itself.
+        }
+        return null;
+    }
 
     static {
         SOURCE_NAMES.put("netease", "网易云");
@@ -1566,14 +1601,26 @@ public final class MusicApi {
         AudioProbe probe = new AudioProbe();
         String selectedTier = "";
 
+        // A signed-in account can resolve member tracks through the official
+        // endpoint. Without a cookie the public bridge below stays in charge.
+        if (ACTIVE_COOKIE.get() != null) {
+            AudioProbe official = probeNeteaseOfficial(id, headers);
+            if (official.ok) {
+                probe = official;
+                selectedTier = "high";
+            }
+        }
+
         if ("auto".equals(quality)) {
-            String url = clean(track.optString("audioHint"));
-            if (!url.startsWith("http")) url = neteaseUrl(id, 0);
-            probe = probeAudio(url, headers);
             if (!probe.ok) {
-                String outer = "https://music.163.com/song/media/outer/url?id=" + enc(id) + ".mp3";
-                probe = probeAudio(outer, headers);
-                selectedTier = "standard";
+                String url = clean(track.optString("audioHint"));
+                if (!url.startsWith("http")) url = neteaseUrl(id, 0);
+                probe = probeAudio(url, headers);
+                if (!probe.ok) {
+                    String outer = "https://music.163.com/song/media/outer/url?id=" + enc(id) + ".mp3";
+                    probe = probeAudio(outer, headers);
+                    selectedTier = "standard";
+                }
             }
         } else {
             int[] bitrates = "lossless".equals(quality)
@@ -1586,12 +1633,14 @@ public final class MusicApi {
                     : "high".equals(quality)
                     ? new String[]{"high", "standard"}
                     : new String[]{"standard"};
-            for (int i = 0; i < bitrates.length; i++) {
-                AudioProbe candidate = probeAudio(neteaseUrl(id, bitrates[i]), headers);
-                if (candidate.ok) {
-                    probe = candidate;
-                    selectedTier = tiers[i];
-                    break;
+            if (!probe.ok) {
+                for (int i = 0; i < bitrates.length; i++) {
+                    AudioProbe candidate = probeAudio(neteaseUrl(id, bitrates[i]), headers);
+                    if (candidate.ok) {
+                        probe = candidate;
+                        selectedTier = tiers[i];
+                        break;
+                    }
                 }
             }
             if (!probe.ok) {
@@ -1629,6 +1678,24 @@ public final class MusicApi {
             }
         }
         return out;
+    }
+
+    private static AudioProbe probeNeteaseOfficial(String id, Map<String, String> headers) {
+        try {
+            String api = "https://music.163.com/api/song/enhance/player/url?ids=%5B"
+                    + enc(id) + "%5D&br=320000";
+            HttpResult result = httpGet(api, headers, MAX_JSON_BYTES, "https://music.163.com/");
+            if (!result.isSuccess()) return new AudioProbe();
+            Object parsed = parseJson(result.text());
+            if (!(parsed instanceof JSONObject)) return new AudioProbe();
+            JSONArray data = ((JSONObject) parsed).optJSONArray("data");
+            if (data == null || data.length() == 0) return new AudioProbe();
+            String url = clean(data.optJSONObject(0).optString("url"));
+            if (!url.startsWith("http")) return new AudioProbe();
+            return probeAudio(url, headers);
+        } catch (Exception ignored) {
+            return new AudioProbe();
+        }
     }
 
     private static String neteaseUrl(String id, int bitrate) {
@@ -2606,6 +2673,10 @@ public final class MusicApi {
                 connection.setRequestProperty("User-Agent", UA);
                 connection.setRequestProperty("Accept", "*/*");
                 connection.setRequestProperty("Accept-Encoding", "identity");
+                String activeCookie = activeCookieFor(currentUrl);
+                if (activeCookie != null) {
+                    connection.setRequestProperty("Cookie", activeCookie);
+                }
                 if (referer != null) connection.setRequestProperty("Referer", referer);
                 if (extraHeaders != null) {
                     for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
@@ -2670,6 +2741,10 @@ public final class MusicApi {
             connection.setRequestProperty("Accept", "*/*");
             connection.setRequestProperty("Accept-Encoding", "identity");
             connection.setRequestProperty("Content-Type", "application/json");
+            String activeCookie = activeCookieFor(url);
+            if (activeCookie != null) {
+                connection.setRequestProperty("Cookie", activeCookie);
+            }
             if (extraHeaders != null) {
                 for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
                     connection.setRequestProperty(entry.getKey(), entry.getValue());

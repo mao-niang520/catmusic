@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TitleBar } from './components/TitleBar'
 import { Sidebar } from './components/Sidebar'
 import { PlayerBar } from './components/PlayerBar'
@@ -32,6 +32,7 @@ export function App(): JSX.Element {
   const backgroundImage = useLibrary((s) => s.backgroundImage)
   const [route, setRoute] = useState<Route>(() => parseHash())
   const [search, setSearch] = useState('')
+  const contentRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     const root = document.documentElement
@@ -110,6 +111,15 @@ export function App(): JSX.Element {
   }, [currentTitle])
 
   const player = route.view === 'player'
+  const stageKey = player
+    ? 'player'
+    : tracks.length === 0 && route.view !== 'settings'
+      ? `onboarding:${route.view}`
+      : `${route.view}:${route.id ?? ''}`
+
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0
+  }, [stageKey])
 
   if (!ready) {
     return (
@@ -138,14 +148,16 @@ export function App(): JSX.Element {
       <TitleBar search={search} onSearch={setSearch} />
       <div className="shell">
         {!player && <Sidebar route={route} />}
-        <main className={`content${player ? ' content-player' : ''}`}>
-          {player ? (
-            <NowPlaying />
-          ) : tracks.length === 0 && route.view !== 'settings' ? (
-            <Onboarding />
-          ) : (
-            <ViewSwitch route={route} search={search} />
-          )}
+        <main ref={contentRef} className={`content${player ? ' content-player' : ''}`}>
+          <div className={`view-stage${player ? ' is-player' : ''}`} key={stageKey}>
+            {player ? (
+              <NowPlaying />
+            ) : tracks.length === 0 && route.view !== 'settings' ? (
+              <Onboarding />
+            ) : (
+              <ViewSwitch route={route} search={search} />
+            )}
+          </div>
         </main>
       </div>
       <LyricsSync />

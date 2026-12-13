@@ -1,6 +1,7 @@
 package com.catmusic.app.online
 
 import android.content.Context
+import com.catmusic.app.data.AccountSession
 import com.catmusic.app.data.OnlineFavorite
 import com.catmusic.app.data.Track
 import kotlinx.coroutines.Dispatchers
@@ -72,7 +73,17 @@ object OnlinePlayback {
             synchronized(cache) { cache[favorite.key] }?.let { return@withContext it }
 
             val payload = runCatching {
-                JSONObject(MusicApi.resolve(favorite.trackJson))
+                val cookie = AccountSession.cookie(context, favorite.source)
+                if (cookie.isNotBlank()) {
+                    MusicApi.setActiveCookie(cookie)
+                } else {
+                    MusicApi.clearActiveCookie()
+                }
+                try {
+                    JSONObject(MusicApi.resolve(favorite.trackJson))
+                } finally {
+                    MusicApi.clearActiveCookie()
+                }
             }.getOrNull() ?: return@withContext null
             if (!payload.optBoolean("ok")) return@withContext null
             val resolved = payload.optJSONObject("track") ?: return@withContext null

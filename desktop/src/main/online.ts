@@ -46,10 +46,15 @@ async function getJson(
   return (await res.json()) as any
 }
 
-async function postJson(url: string, body: unknown, timeout = 14000): Promise<any> {
+async function postJson(
+  url: string,
+  body: unknown,
+  timeout = 14000,
+  extra: Record<string, string> = {}
+): Promise<any> {
   const res = await fetch(url, {
     method: 'POST',
-    headers: { ...headers(), 'Content-Type': 'application/json;charset=UTF-8' },
+    headers: { ...headers(), 'Content-Type': 'application/json;charset=UTF-8', ...extra },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeout)
   })
@@ -653,52 +658,86 @@ function cleanLyric(raw: string): string {
   return lines.join('\n').trim()
 }
 
-async function officialUrl(track: OnlineTrack): Promise<OnlineResolved | null> {
-  const mediaMid = track.mediaMid
-  if (!mediaMid) return null
-  const payload = {
-    req: {
-      module: 'music.vkey.GetVkey',
-      method: 'UrlGetVkey',
-      param: {
-        guid: '10000',
-        songmid: [track.id],
-        filename: [`C400${mediaMid}.m4a`],
-        songtype: [0],
-        uin: '0',
-        loginflag: 1,
-        platform: '20'
-      }
+function qqAuthFromCookie(cookie: string): { uin: string; authst: string } {
+  const jar = new Map<string, string>()
+  for (const part of cookie.split(';')) {
+    const index = part.indexOf('=')
+    if (index <= 0) continue
+    const key = part.slice(0, index).trim()
+    let value = part.slice(index + 1).trim()
+    try {
+      value = decodeURIComponent(value)
+    } catch {
+      // 保留原值即可
     }
+    jar.set(key, value)
   }
-  const body = await postJson(QQ_API, payload, 6500)
-  const info = body?.req?.data?.midurlinfo?.[0]
-  const purl = typeof info?.purl === 'string' ? info.purl : ''
-  if (!purl) return null
-  const sip = Array.isArray(body?.req?.data?.sip) ? String(body.req.data.sip[0] ?? '') : ''
-  const url = `${sip || 'https://dl.stream.qqmusic.qq.com/'}${purl}`
-  let lrc = await officialLyric(track.id)
-  if (!lrc) lrc = await vkeysLyric(track.id)
+  const rawUin = jar.get('uin') ?? jar.get('p_uin') ?? jar.get('wxuin') ?? ''
   return {
-    id: track.id,
-    url,
-    ext: 'm4a',
-    quality: '官方 M4A · 128K',
-    lrc
+    uin: rawUin.replace(/^o/i, '').replace(/\D/g, ''),
+    authst: jar.get('qqmusic_key') ?? jar.get('qm_keyst') ?? jar.get('p_skey') ?? ''
   }
 }
 
-async function resolveNetease(track: OnlineTrack): Promise<OnlineResolved> {
-  if (track.vip) {
-    throw new Error('这首网易云 VIP 歌曲需要会员，换一首非 VIP 的试试')
+async function officialUrl(track: OnlineTrack, cookie = ''): Promise<OnlineResolved | null> {
+  const mediaMid = track.mediaMid
+  if (!mediaMid) return null
+  const auth = qqAuthFromCookie(cookie)
+  const loggedIn = Boolean(auth.uin && auth.authst)
+  const filenames = loggedIn
+    ? [`M800${mediaMid}.mp3`, `C400${mediaMid}.m4a`]
+    : [`C400${mediaMid}.m4a`]
+  for (const filename of filenames) {
+    const payload = {
+      req: {
+        module: 'music.vkey.GetVkey',
+        method: 'UrlGetVkey',
+        param: {
+          guid: '10000',
+          songmid: [track.id],
+          filename: [filename],
+          songtype: [0],
+          uin: auth.uin || '0',
+          ...(auth.authst ? { authst: auth.authst } : {}),
+          loginflag: 1,
+          platform: '20'
+        }
+      }
+    }
+    const body = await postJson(
+      QQ_API,
+      payload,
+      6500,
+      cookie ? { Cookie: cookie } : {}
+    )
+    const info = body?.req?.data?.midurlinfo?.[0]
+    const purl = typeof info?.purl === 'string' ? info.purl : ''
+    if (!purl) continue
+    const sip = Array.isArray(body?.req?.data?.sip) ? String(body.req.data.sip[0] ?? '') : ''
+    const url = `${sip || 'https://dl.stream.qqmusic.qq.com/'}${purl}`
+    let lrc = await officialLyric(track.id)
+    if (!lrc) lrc = await vkeysLyric(track.id)
+    const isMp3 = filename.startsWith('M800')
+    return {
+      id: track.id,
+      url,
+      ext: isMp3 ? 'mp3' : 'm4a',
+      quality: loggedIn ? (isMp3 ? '账号 · 320K MP3' : '账号 · M4A') : '官方 M4A · 128K',
+      lrc
+    }
   }
-  const url = `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(track.id)}.mp3`
+  return null
+}
+
+async function resolveNetease(track: OnlineTrack): Promise<OnlineResolved> {
+  const cookie = getAuthCookie('netease')
+  const requestHeaders = { ...NETEASE, ...(cookie ? { Cookie: cookie } : {}) }
   let lrc = ''
   try {
     const body = await getJson(
       `https://music.163.com/api/song/lyric?id=${encodeURIComponent(track.id)}&lv=1&kv=1&tv=-1`,
       8000,
-      NETEASE
+      requestHeaders
     )
     const main = typeof body?.lrc?.lyric === 'string' ? body.lrc.lyric : ''
     const translated = typeof body?.tlyric?.lyric === 'string' ? body.tlyric.lyric : ''
@@ -706,6 +745,38 @@ async function resolveNetease(track: OnlineTrack): Promise<OnlineResolved> {
   } catch {
     // 歌词失败不影响播放
   }
+  if (cookie) {
+    try {
+      const body = await getJson(
+        `https://music.163.com/api/song/enhance/player/url?ids=[${encodeURIComponent(track.id)}]&br=320000`,
+        8000,
+        requestHeaders
+      )
+      const item = body?.data?.[0]
+      const url = typeof item?.url === 'string' ? item.url : ''
+      if (url) {
+        const br = Number(item?.br ?? 0)
+        const quality = br >= 999000 ? 'FLAC' : br >= 320000 ? '320K MP3' : 'MP3'
+        return {
+          id: track.id,
+          url,
+          ext: extOf(url),
+          quality: `网易云账号 · ${quality}`,
+          lrc
+        }
+      }
+    } catch {
+      // 账号接口失败时回退到公开试听地址
+    }
+  }
+  if (track.vip) {
+    throw new Error(
+      cookie
+        ? '当前账号没有这首歌的播放权限（可能需要会员），换一首试试'
+        : '这首网易云 VIP 歌曲需要登录会员账号，换一首非 VIP 的试试'
+    )
+  }
+  const url = `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(track.id)}.mp3`
   return {
     id: track.id,
     url,
@@ -829,7 +900,9 @@ async function resolveKugou(track: OnlineTrack): Promise<OnlineResolved> {
 }
 
 export async function resolveOnline(track: OnlineTrack): Promise<OnlineResolved> {
-  const cacheKey = `${track.source}:${track.id}`
+  const cookie =
+    track.source === 'qq' || track.source === 'netease' ? getAuthCookie(track.source) : ''
+  const cacheKey = `${track.source}:${track.id}:${cookie ? 'auth' : 'anon'}`
   const cached = resolveCache.get(cacheKey)
   if (cached && Date.now() - cached.at < CACHE_TTL) return cached.value
 
@@ -859,7 +932,7 @@ export async function resolveOnline(track: OnlineTrack): Promise<OnlineResolved>
 
   // QQ 免费曲目走官方 vkey，速度快且无需第三方接口；VIP 曲目再交给备用接口。
   try {
-    const official = await officialUrl(track)
+    const official = await officialUrl(track, cookie)
     if (official) {
       resolveCache.set(cacheKey, { at: Date.now(), value: official })
       return official

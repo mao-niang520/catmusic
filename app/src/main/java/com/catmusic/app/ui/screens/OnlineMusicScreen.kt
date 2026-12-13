@@ -16,8 +16,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +33,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -34,7 +49,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.catmusic.app.BuildConfig
+import com.catmusic.app.R
 import com.catmusic.app.data.MusicRepository
+import com.catmusic.app.data.OnlineFavorite
 import com.catmusic.app.online.MusicBridge
 import com.catmusic.app.online.OnlineAudioBus
 import kotlinx.coroutines.flow.collect
@@ -50,13 +67,15 @@ fun OnlineMusicScreen(
     modifier: Modifier = Modifier,
     active: Boolean = true,
     onExit: () -> Unit,
-    onOnlinePlaybackStarted: () -> Unit = {}
+    onOnlinePlaybackStarted: () -> Unit = {},
+    onPlayAccountPlaylist: (List<OnlineFavorite>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeState = rememberUpdatedState(active)
     var webView by remember { mutableStateOf<WebView?>(null) }
     var bridge by remember { mutableStateOf<MusicBridge?>(null) }
+    var showAccount by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val observer = LifecycleEventObserver { _, event ->
@@ -159,6 +178,41 @@ fun OnlineMusicScreen(
             },
             update = { view ->
                 view.visibility = if (active) View.VISIBLE else View.INVISIBLE
+            }
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 12.dp, end = 14.dp)
+                .clip(RoundedCornerShape(50))
+                .background(ComposeColor(0xD915171C))
+                .clickable { showAccount = true }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_stat_cat),
+                    contentDescription = null,
+                    tint = ComposeColor(0xFFD9FF57),
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    "账号",
+                    color = ComposeColor(0xFFF5F5F2),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 5.dp)
+                )
+            }
+        }
+    }
+
+    if (showAccount) {
+        AccountSheet(
+            onDismiss = { showAccount = false },
+            onPlayTracks = { tracks ->
+                showAccount = false
+                onPlayAccountPlaylist(tracks)
             }
         )
     }

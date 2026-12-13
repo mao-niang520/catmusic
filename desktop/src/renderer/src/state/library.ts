@@ -50,6 +50,7 @@ interface LibraryState {
   removeFolder: (dir: string) => Promise<void>
   applyLibrary: (lib: LibraryData) => void
   registerOnlineTrack: (track: Track) => void
+  registerOnlineTracks: (tracks: Track[]) => void
   dismissToast: () => void
   showToast: (message: string, kind?: Toast['kind']) => void
   toggleFavorite: (id: string) => void
@@ -61,7 +62,11 @@ interface LibraryState {
   removeFromPlaylist: (playlistId: string, trackId: string) => void
   toggleOnlineFavorite: (track: OnlineTrack) => void
   isOnlineFavorite: (key: string) => boolean
-  createOnlinePlaylist: (name: string, tracks?: OnlineTrack[]) => string
+  createOnlinePlaylist: (
+    name: string,
+    tracks?: OnlineTrack[],
+    meta?: Pick<OnlinePlaylist, 'importedFrom' | 'sourceId' | 'cover'>
+  ) => string
   renameOnlinePlaylist: (id: string, name: string) => void
   deleteOnlinePlaylist: (id: string) => void
   addToOnlinePlaylist: (playlistId: string, tracks: OnlineTrack[]) => void
@@ -210,6 +215,16 @@ export const useLibrary = create<LibraryState>((set, get) => ({
 
   registerOnlineTrack: (track) => set({ online: { ...get().online, [track.id]: track } }),
 
+  registerOnlineTracks: (tracks) => {
+    if (tracks.length === 0) return
+    set((state) => ({
+      online: {
+        ...state.online,
+        ...Object.fromEntries(tracks.map((track) => [track.id, track]))
+      }
+    }))
+  },
+
   showToast: (message, kind = 'info') => {
     const id = Date.now()
     set({ toast: { id, message, kind } })
@@ -311,14 +326,15 @@ export const useLibrary = create<LibraryState>((set, get) => ({
 
   isOnlineFavorite: (key) => get().onlineFavorites.some((track) => onlineKey(track) === key),
 
-  createOnlinePlaylist: (name, tracks = []) => {
+  createOnlinePlaylist: (name, tracks = [], meta = {}) => {
     const now = Date.now()
     const playlist: OnlinePlaylist = {
       id: crypto.randomUUID(),
       name: name.trim() || '新建在线歌单',
       tracks: [],
       createdAt: now,
-      updatedAt: now
+      updatedAt: now,
+      ...meta
     }
     for (const track of tracks) {
       if (!playlist.tracks.some((item) => onlineKey(item) === onlineKey(track))) playlist.tracks.push(track)

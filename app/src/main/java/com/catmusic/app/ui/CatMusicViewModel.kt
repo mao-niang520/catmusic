@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 class CatMusicViewModel(application: Application) : AndroidViewModel(application) {
@@ -279,6 +280,57 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
             player.setMediaItems(tracks.map(::toMediaItem), index, 0L)
             player.prepare()
             player.play()
+        }
+    }
+
+    /**
+     * Starts an account playlist immediately and appends the rest of its
+     * songs while they resolve. This keeps a 200-song playlist from blocking
+     * the first play and avoids resolving the whole list in one burst.
+     */
+    fun playAccountPlaylist(favorites: List<OnlineFavorite>) {
+        if (favorites.isEmpty()) return
+        if (migrationJob?.isActive == true) {
+            _messages.tryEmit("正在迁移数据，请稍候再播放")
+            return
+        }
+        val player = _controller.value
+        if (player == null) {
+            _messages.tryEmit("播放器正在启动，请稍后再试")
+            return
+        }
+        onlinePlayJob?.cancel()
+        onlinePlayJob = viewModelScope.launch {
+            val first = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    OnlinePlayback.resolve(getApplication(), favorites.first())
+                }
+            }
+            if (first == null) {
+                _messages.tryEmit("暂时无法解析这张歌单的第一首歌，请检查网络后重试")
+                return@launch
+            }
+            player.setMediaItems(listOf(toMediaItem(first.track)))
+            player.prepare()
+            player.play()
+
+            val semaphore = Semaphore(3)
+            coroutineScope {
+                val pending = favorites.drop(1).map { favorite ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                                OnlinePlayback.resolve(getApplication(), favorite)
+                            }
+                        }
+                    }
+                }
+                for (entry in pending) {
+                    if (!isActive) break
+                    val resolved = entry.await() ?: continue
+                    runCatching { player.addMediaItem(toMediaItem(resolved.track)) }
+                }
+            }
         }
     }
 

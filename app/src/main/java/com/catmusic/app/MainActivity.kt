@@ -71,6 +71,12 @@ class MainActivity : ComponentActivity() {
             )
         )
         setContentView(root)
+        applyDisplayFrameRate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyDisplayFrameRate()
     }
 
     override fun onStart() {
@@ -99,6 +105,19 @@ class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.statusBars())
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    /**
+     * Let the window follow the panel's real refresh rate instead of being
+     * pinned to 60 Hz. The cap keeps 144 Hz panels from wasting power, and
+     * lower-refresh displays are never pushed above their native rate.
+     */
+    private fun applyDisplayFrameRate() {
+        val hz = display?.refreshRate ?: return
+        val target = hz.coerceIn(60f, 120f)
+        window.attributes = window.attributes.apply {
+            preferredRefreshRate = target
         }
     }
 }
