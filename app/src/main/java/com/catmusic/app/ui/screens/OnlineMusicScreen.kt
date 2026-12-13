@@ -68,7 +68,10 @@ fun OnlineMusicScreen(
     active: Boolean = true,
     onExit: () -> Unit,
     onOnlinePlaybackStarted: () -> Unit = {},
-    onPlayAccountPlaylist: (List<OnlineFavorite>) -> Unit = {}
+    onPlayAccountPlaylist: (List<OnlineFavorite>) -> Unit = {},
+    onSaveAccountTrack: (OnlineFavorite) -> Unit = {},
+    accountSavingKeys: Set<String> = emptySet(),
+    accountDownloadedKeys: Set<String> = emptySet()
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -213,7 +216,10 @@ fun OnlineMusicScreen(
             onPlayTracks = { tracks ->
                 showAccount = false
                 onPlayAccountPlaylist(tracks)
-            }
+            },
+            onSaveTrack = onSaveAccountTrack,
+            savingKeys = accountSavingKeys,
+            downloadedKeys = accountDownloadedKeys
         )
     }
 }

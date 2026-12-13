@@ -829,7 +829,12 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                             onPlayAccountPlaylist = { favorites ->
                                 viewModel.playAccountPlaylist(favorites)
                                 playerOpen = true
-                            }
+                            },
+                            onSaveAccountTrack = { favorite ->
+                                viewModel.saveOnlineFavorite(favorite)
+                            },
+                            accountSavingKeys = onlineSavingKeys,
+                            accountDownloadedKeys = downloadedOnlineKeys
                         )
                     }
                 }

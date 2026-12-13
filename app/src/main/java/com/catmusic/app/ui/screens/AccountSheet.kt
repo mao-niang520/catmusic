@@ -83,7 +83,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AccountSheet(
     onDismiss: () -> Unit,
-    onPlayTracks: (List<OnlineFavorite>) -> Unit
+    onPlayTracks: (List<OnlineFavorite>) -> Unit,
+    onSaveTrack: (OnlineFavorite) -> Unit = {},
+    savingKeys: Set<String> = emptySet(),
+    downloadedKeys: Set<String> = emptySet()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,6 +99,8 @@ fun AccountSheet(
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var detectedCookie by remember { mutableStateOf<String?>(null) }
+    var openedPlaylist by remember { mutableStateOf<AccountPlaylists.Playlist?>(null) }
+    var openedTracks by remember { mutableStateOf<List<OnlineFavorite>>(emptyList()) }
 
     LaunchedEffect(platform) {
         profile = AccountSession.load(context, platform)
@@ -103,6 +108,8 @@ fun AccountSheet(
         error = null
         notice = null
         detectedCookie = null
+        openedPlaylist = null
+        openedTracks = emptyList()
     }
 
     LaunchedEffect(profile) {
@@ -171,8 +178,8 @@ fun AccountSheet(
                     ?: "这个歌单里没有可播放的歌曲"
                 return@launch
             }
-            onPlayTracks(tracks)
-            onDismiss()
+            openedTracks = tracks
+            openedPlaylist = playlist
         }
     }
 
@@ -203,7 +210,7 @@ fun AccountSheet(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "登录后直接播放网易云 / QQ 音乐里的歌单",
+                        "登录后打开网易云 / QQ 音乐里的歌单",
                         color = CatTextTertiary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 3.dp)
@@ -230,14 +237,36 @@ fun AccountSheet(
             }
             Spacer(Modifier.height(14.dp))
 
-            if (profile == null) {
-                LoginPane(
+            when {
+                profile == null -> LoginPane(
                     platform = platform,
                     onCookie = { detectedCookie = it },
                     modifier = Modifier.weight(1f)
                 )
-            } else {
-                AccountPane(
+                openedPlaylist != null -> AccountPlaylistDetail(
+                    playlist = openedPlaylist!!,
+                    tracks = openedTracks,
+                    loading = loadingTracks,
+                    savingKeys = savingKeys,
+                    downloadedKeys = downloadedKeys,
+                    onBack = {
+                        openedPlaylist = null
+                        openedTracks = emptyList()
+                    },
+                    onPlayAll = {
+                        if (openedTracks.isNotEmpty()) {
+                            onPlayTracks(openedTracks)
+                            onDismiss()
+                        }
+                    },
+                    onPlayTrack = { track ->
+                        onPlayTracks(listOf(track))
+                        onDismiss()
+                    },
+                    onSaveTrack = onSaveTrack,
+                    modifier = Modifier.weight(1f)
+                )
+                else -> AccountPane(
                     profile = profile!!,
                     playlists = playlists,
                     loading = loadingPlaylists || loadingTracks,
@@ -518,6 +547,198 @@ private fun AccountPane(
 }
 
 @Composable
+private fun AccountPlaylistDetail(
+    playlist: AccountPlaylists.Playlist,
+    tracks: List<OnlineFavorite>,
+    loading: Boolean,
+    savingKeys: Set<String>,
+    downloadedKeys: Set<String>,
+    onBack: () -> Unit,
+    onPlayAll: () -> Unit,
+    onPlayTrack: (OnlineFavorite) -> Unit,
+    onSaveTrack: (OnlineFavorite) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_back),
+                contentDescription = "返回",
+                tint = CatTextSecondary,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onBack)
+                    .padding(8.dp)
+            )
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp)
+            ) {
+                Text(
+                    playlist.name,
+                    color = CatCream,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${tracks.size} 首 · 点歌播放，点右侧下载",
+                    color = CatTextTertiary,
+                    fontSize = 11.sp
+                )
+            }
+            Text(
+                "播放全部",
+                color = CatLime,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x1AD9FF57))
+                    .clickable(enabled = tracks.isNotEmpty(), onClick = onPlayAll)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        if (loading) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = CatLime,
+                    strokeWidth = 1.8.dp
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(tracks, key = { it.key }) { track ->
+                    AccountTrackRow(
+                        track = track,
+                        saving = track.key in savingKeys,
+                        downloaded = track.key in downloadedKeys,
+                        onPlay = { onPlayTrack(track) },
+                        onSave = { onSaveTrack(track) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountTrackRow(
+    track: OnlineFavorite,
+    saving: Boolean,
+    downloaded: Boolean,
+    onPlay: () -> Unit,
+    onSave: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(13.dp))
+            .clickable(onClick = onPlay)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = track.coverUrl,
+            contentDescription = null,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(CatSurfaceRaised),
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(horizontal = 10.dp)
+        ) {
+            Text(
+                track.title,
+                color = CatTextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                track.artist,
+                color = CatTextTertiary,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            formatDuration(track.durationMs),
+            color = CatTextTertiary,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(end = 6.dp)
+        )
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(9.dp))
+                .background(
+                    if (downloaded) Color(0x1AD9FF57) else CatSurfaceRaised
+                )
+                .clickable(enabled = !saving && !downloaded, onClick = onSave)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (saving) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(11.dp),
+                    color = CatLime,
+                    strokeWidth = 1.4.dp
+                )
+            } else {
+                Icon(
+                    painter = painterResource(
+                        if (downloaded) R.drawable.ic_check else R.drawable.ic_arrow_down
+                    ),
+                    contentDescription = null,
+                    tint = if (downloaded) CatLime else CatTextSecondary,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            Text(
+                when {
+                    saving -> "下载中"
+                    downloaded -> "已存"
+                    else -> "下载"
+                },
+                color = if (downloaded) CatLime else CatTextSecondary,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(start = 3.dp)
+            )
+        }
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val total = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val minutes = total / 60
+    val seconds = total % 60
+    return "%d:%02d".format(minutes, seconds)
+}
+
+@Composable
 private fun AccountAvatar(profile: AccountProfile) {
     AsyncImage(
         model = profile.avatar,
@@ -575,7 +796,7 @@ private fun PlaylistRow(
             )
         }
         Text(
-            "播放",
+            "打开",
             color = CatLime,
             fontSize = 11.sp,
             modifier = Modifier

@@ -354,6 +354,9 @@ class CatMusicViewModel(application: Application) : AndroidViewModel(application
 
     /** Saves one collected song even when it has not been played yet. */
     fun saveOnlineFavorite(favorite: OnlineFavorite) {
+        if (!repository.isOnlineFavorite(favorite.key)) {
+            repository.toggleOnlineFavorite(favorite)
+        }
         if (onlineAlreadyDownloaded(favorite)) {
             _messages.tryEmit("《${favorite.title}》已经保存到音乐馆了")
             return

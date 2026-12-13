@@ -1,8 +1,16 @@
-# CatMusic 1.36.0
+# CatMusic 1.37.0
 
 一只爱听歌的猫。CatMusic 是一个本地优先的 Android 音乐播放器，使用 Kotlin + Jetpack Compose + Media3 构建；本地曲库、歌词、歌单与统计只保存在设备上，另有一个基于 MusicDL 轻听的「在线」页，可搜索、试听并按键选音质保存歌曲。
 
 > 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪、Mineradio 风粒子星球、在线收藏/歌单、账号扫码登录、登录歌单逐首播放与下载、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.11.0 安装包见 `desktop/release/`。
+
+## 1.37.0 的主要变化
+
+- **账号歌单详情**：登录后点「我的歌单」不会再把整张歌单直接塞进播放器，而是打开歌单详情；可以在列表里逐首点播，也可以只下载其中一首。
+- **账号歌单下载**：账号歌单每行右侧有「下载」按钮，下载时会自动把歌曲加入在线收藏，完成后可在音乐馆和「我喜欢」里找到；音频、封面和歌词仍按原有流程一起保存。
+- **播放全部与返回**：详情页顶部有「播放全部」和返回；点单曲立即起播并进入播放页，下载不会打断当前播放。
+- **粒子音浪保持**：音浪仍是已有的 Mineradio 风格粒子球舞台，本轮没有替换；设置中的音浪等级、密度和自适应刷新率继续生效。
+- **无设备说明**：本轮没有连接手机或模拟器，账号歌单详情和下载只完成编译、签名和包内容验证，需要真机确认下载落盘与通知。
 
 ## 1.36.0 的主要变化
 
@@ -287,16 +295,16 @@ Kotlin 侧 `app/src/main/java/com/catmusic/app/ui/screens/SoundFieldScreen.kt` �
 最终 APK：
 
 ```
-D:\catmusic\release\CatMusic-v1.36.0.apk
+D:\catmusic\release\CatMusic-v1.37.0.apk
 ```
 
-- 版本：`versionCode 77` / `versionName 1.36.0`
-- SHA-256：`F3B71B1A0FE0B7AB432145887131FA8EADC0FDCE00D679A2B969F52182DCC00C`
+- 版本：`versionCode 78` / `versionName 1.37.0`
+- SHA-256：`1F6253D0C5BBF9C608F03845BF8828A26769C4B7DB840409CF9F1DDB135E4FB3`
 - 大小：4,540,661 字节
 - 使用原 `keystore/catmusic-release.jks` 签名；签名证书 SHA-256 仍是 `2f6c7f911a0f4b19762384fef6993a531d31d4da0ba305f6621d8943ad0a8402`。
 
 ```powershell
-adb install -r "D:\catmusic\release\CatMusic-v1.36.0.apk"
+adb install -r "D:\catmusic\release\CatMusic-v1.37.0.apk"
 ```
 
 Android 13 及以上首次进入会请求通知权限，用于在通知栏 / Vivo OriginOS 灵动岛显示媒体播放信息；不授权仍可正常播放，只是系统媒体卡片可能不出现。桌面歌词另外需要系统悬浮窗权限，只有手动点播放页的「浮」或媒体通知的「桌面歌词」时才会请求授权。
