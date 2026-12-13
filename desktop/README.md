@@ -14,8 +14,6 @@ CatMusic 的 Windows 桌面版：本地音乐馆、会呼吸的播放页、逐�
 
 ![在线音源选择](shots/settings-sources.png)
 
-![播放页粒子](shots/player-particles.png)
-
 ![音浪开关](shots/settings-111-waveform.png)
 
 ![在线收藏](shots/online-final.png)
