@@ -4,17 +4,16 @@ import { Icon } from '../components/Icon'
 import { Cover } from '../components/Cover'
 import { Slider } from '../components/Slider'
 import { formatTime } from '../lib/format'
-import { coverUrl, trackUrl } from '../lib/media'
+import { coverUrl } from '../lib/media'
 import { navigate } from '../lib/router'
 import { usePalette } from '../lib/usePalette'
-import { loadWaveform } from '../lib/waveform'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 import { onlineKey } from '../lib/online'
 import { Aurora } from './Aurora'
 import { Lyrics } from './Lyrics'
 import { Particles } from './Particles'
-import { Waveform } from './Waveform'
+import { ParticleSphere } from './ParticleSphere'
 
 function sleepLabel(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000))
@@ -49,7 +48,6 @@ export function NowPlaying(): JSX.Element {
     () => (currentId ? tracks.find((t) => t.id === currentId) ?? online[currentId] ?? null : null),
     [currentId, tracks, online]
   )
-  const [peaks, setPeaks] = useState<Float32Array | null>(null)
   const [sleepOpen, setSleepOpen] = useState(false)
   const [lyricsOn, setLyricsOn] = useState(false)
   const colors = usePalette(track?.cover ? coverUrl(track.cover) : null)
@@ -58,18 +56,6 @@ export function NowPlaying(): JSX.Element {
     : currentId
       ? favorites.includes(currentId)
       : false
-
-  useEffect(() => {
-    setPeaks(null)
-    if (!currentId || !settings.waveform) return
-    let alive = true
-    void loadWaveform(currentId, trackUrl(currentId)).then((data) => {
-      if (alive) setPeaks(data)
-    })
-    return () => {
-      alive = false
-    }
-  }, [currentId, settings.waveform])
 
   useEffect(() => {
     void window.catmusic.desktopLyricsVisible().then(setLyricsOn)
@@ -117,7 +103,7 @@ export function NowPlaying(): JSX.Element {
   const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0
 
   return (
-    <div className="nowplaying" style={style}>
+    <div className={`nowplaying ${settings.waveform ? 'sphere-stage' : ''}`} style={style}>
       <Aurora colors={colors} enabled={settings.effects} still={settings.reduceMotion} />
       <Particles
         colors={colors}
@@ -139,6 +125,14 @@ export function NowPlaying(): JSX.Element {
             aria-pressed={settings.particles}
           >
             <Icon name="sparkles" size={16} />
+          </button>
+          <button
+            className={`icon-btn ${settings.waveform ? 'on' : ''}`}
+            onClick={() => updateSettings({ waveform: !settings.waveform })}
+            title={settings.waveform ? '关闭音浪 · 粒子星球' : '开启音浪 · 粒子星球'}
+            aria-pressed={settings.waveform}
+          >
+            <Icon name="globe" size={16} />
           </button>
           <div className="np-menu-wrap" onPointerDown={(event) => event.stopPropagation()}>
             <button
@@ -196,15 +190,21 @@ export function NowPlaying(): JSX.Element {
         </div>
       </header>
 
-      <div className="np-body">
-        <section className="np-left">
-          <div className="np-cover-block">
-            <div className="np-cover-glow" aria-hidden="true" />
-            <div className="np-cover">
-              <Cover cover={track?.cover} size={356} radius={20} seed={currentId ?? 'silence'} eager />
-              <div className="np-cover-sheen" aria-hidden="true" />
+      <div className={`np-body ${settings.waveform ? 'sphere' : ''}`}>
+        <section className={`np-left ${settings.waveform ? 'sphere-mode' : ''}`}>
+          {settings.waveform ? (
+            <div className="np-sphere">
+              <ParticleSphere still={settings.reduceMotion} />
             </div>
-          </div>
+          ) : (
+            <div className="np-cover-block">
+              <div className="np-cover-glow" aria-hidden="true" />
+              <div className="np-cover">
+                <Cover cover={track?.cover} size={356} radius={20} seed={currentId ?? 'silence'} eager />
+                <div className="np-cover-sheen" aria-hidden="true" />
+              </div>
+            </div>
+          )}
 
           <div className="np-meta">
             <h1 className="np-title" title={track?.title}>
@@ -223,22 +223,13 @@ export function NowPlaying(): JSX.Element {
             </div>
           </div>
 
-          <div className={`np-wave ${settings.waveform ? '' : 'line'}`}>
-            {settings.waveform ? (
-              <Waveform
-                peaks={peaks}
-                progress={progress}
-                colors={colors}
-                onSeek={(ratio) => usePlayer.getState().seek(ratio * duration)}
-              />
-            ) : (
-              <Slider
-                className="np-line"
-                value={progress}
-                onChange={(ratio) => usePlayer.getState().seek(ratio * duration)}
-                ariaLabel="播放进度"
-              />
-            )}
+          <div className="np-wave line">
+            <Slider
+              className="np-line"
+              value={progress}
+              onChange={(ratio) => usePlayer.getState().seek(ratio * duration)}
+              ariaLabel="播放进度"
+            />
           </div>
           <div className="np-times">
             <span>{formatTime(position)}</span>

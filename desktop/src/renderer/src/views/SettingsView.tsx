@@ -236,7 +236,7 @@ export function SettingsView(): JSX.Element {
           />
           <Toggle
             label="音浪"
-            description="播放页显示音频波形；关闭后使用一条细进度线"
+            description="播放页显示随低音起伏的粒子星球；关闭后显示封面与细进度线"
             value={settings.waveform}
             onChange={(v) => update({ waveform: v })}
           />

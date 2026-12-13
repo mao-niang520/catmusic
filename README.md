@@ -2,7 +2,7 @@
 
 一只爱听歌的猫。CatMusic 是一个本地优先的 Android 音乐播放器，使用 Kotlin + Jetpack Compose + Media3 构建；本地曲库、歌词、歌单与统计只保存在设备上，另有一个基于 MusicDL 轻听的「在线」页，可搜索、试听并按键选音质保存歌曲。
 
-> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪开关、在线收藏/歌单、账号扫码登录、登录歌单直接播放、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.10.0 安装包见 `desktop/release/`。
+> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪、Mineradio 风粒子星球、在线收藏/歌单、账号扫码登录、登录歌单逐首播放与下载、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.11.0 安装包见 `desktop/release/`。
 
 ## 1.36.0 的主要变化
 

@@ -943,3 +943,63 @@
     width: min(250px, 34vh);
   }
 }
+
+/* ── Particle sphere (Mineradio-style visualizer) ───────────── */
+.np-body.sphere {
+  grid-template-columns: minmax(340px, 520px) minmax(0, 1fr);
+  gap: 64px;
+}
+.np-sphere {
+  position: relative;
+  width: min(100%, 50vh, 500px);
+  aspect-ratio: 1;
+  margin-bottom: 2px;
+  flex: none;
+}
+.np-sphere::before {
+  content: '';
+  position: absolute;
+  inset: 8%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 46%,
+    rgba(255, 255, 255, 0.09),
+    rgba(255, 255, 255, 0.03) 46%,
+    transparent 72%
+  );
+  filter: blur(26px);
+  pointer-events: none;
+}
+.particle-sphere-canvas {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.nowplaying.sphere-stage .aurora-canvas {
+  opacity: 0.12;
+}
+.nowplaying.sphere-stage .np-scrim {
+  background:
+    radial-gradient(ellipse at 36% 46%, rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.86) 74%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.72));
+}
+
+@media (max-width: 1240px) {
+  .np-body.sphere {
+    grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+    gap: 48px;
+  }
+  .np-sphere {
+    width: min(100%, 40vh, 360px);
+  }
+}
+@media (max-width: 1040px) {
+  .np-body.sphere {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 640px;
+  }
+  .np-sphere {
+    width: min(68vw, 340px);
+  }
+}

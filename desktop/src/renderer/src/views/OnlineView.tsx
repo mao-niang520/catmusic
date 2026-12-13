@@ -143,6 +143,14 @@ export function OnlineView(): JSX.Element {
 
   async function importAccountPlaylist(item: AccountPlaylistSummary): Promise<void> {
     if (importingAccount) return
+    const existing = onlinePlaylists.find(
+      (playlist) => playlist.importedFrom === item.source && playlist.sourceId === item.id
+    )
+    if (existing) {
+      setPlaylistId(existing.id)
+      showToast(`打开「${existing.name}」`, 'info')
+      return
+    }
     setImportingAccount(`${item.source}-${item.id}`)
     try {
       const data = await window.catmusic.importOnlinePlaylist(item.source, item.id)
@@ -156,8 +164,8 @@ export function OnlineView(): JSX.Element {
         showToast(`「${data.name}」里还没有可播放的歌曲`, 'info')
         return
       }
-      showToast(`正在播放「${data.name}」 · ${data.tracks.length} 首`, 'success')
-      playList(data.tracks)
+      setPlaylistId(id)
+      showToast(`已添加「${data.name}」 · ${data.tracks.length} 首，可逐首播放或保存`, 'success')
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导入歌单失败', 'error')
     } finally {
@@ -636,7 +644,7 @@ export function OnlineView(): JSX.Element {
           <div className="online-section-head">
             <div>
               <h2>我的歌单</h2>
-              <p>从已登录账号读取，点一下直接播放，并保存到本机在线歌单。</p>
+              <p>从已登录账号读取，点一下打开歌单，可逐首播放或保存。</p>
             </div>
             <span className="online-section-note">
               {accountListsLoading ? '正在读取…' : `${accountLists.length} 个`}
@@ -665,7 +673,7 @@ export function OnlineView(): JSX.Element {
                       </span>
                     </span>
                     <span className="online-account-card-action">
-                      {importingAccount === key ? '读取中…' : '播放'}
+                      {importingAccount === key ? '读取中…' : '打开'}
                     </span>
                   </button>
                 )
