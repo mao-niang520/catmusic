@@ -91,6 +91,7 @@ import com.catmusic.app.ui.components.bouncyClickable
 import com.catmusic.app.ui.components.coverPalette
 import com.catmusic.app.ui.theme.CatCream
 import com.catmusic.app.ui.theme.CatDanger
+import com.catmusic.app.ui.theme.CatLime
 import com.catmusic.app.ui.theme.CatMint
 import com.catmusic.app.ui.theme.CatPeach
 import com.catmusic.app.ui.theme.CatTextSecondary
@@ -134,7 +135,11 @@ fun PlaylistsScreen(
     onDeleteOnlinePlaylist: (String) -> Unit = {},
     onAddToOnlinePlaylist: (String, List<String>) -> Unit = { _, _ -> },
     onRemoveFromOnlinePlaylist: (String, String) -> Unit = { _, _ -> },
-    onGoOnline: () -> Unit = {}
+    onGoOnline: () -> Unit = {},
+    onPlayAccountPlaylist: (List<OnlineFavorite>) -> Unit = {},
+    onSaveAccountTrack: (OnlineFavorite) -> Unit = {},
+    accountSavingKeys: Set<String> = emptySet(),
+    accountDownloadedKeys: Set<String> = emptySet()
 ) {
     var openedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var createDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -142,6 +147,7 @@ fun PlaylistsScreen(
     var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var addTracksTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var shelfMode by rememberSaveable { mutableStateOf(PlaylistShelfMode.LOCAL) }
+    var showAccount by rememberSaveable { mutableStateOf(false) }
 
     val trackById = remember(tracks) { tracks.associateBy { it.id } }
     val openedPlaylist = playlists.firstOrNull { it.id == openedPlaylistId }
@@ -202,7 +208,8 @@ fun PlaylistsScreen(
                 onDeleteOnlinePlaylist = onDeleteOnlinePlaylist,
                 onAddToOnlinePlaylist = onAddToOnlinePlaylist,
                 onRemoveFromOnlinePlaylist = onRemoveFromOnlinePlaylist,
-                onGoOnline = onGoOnline
+                onGoOnline = onGoOnline,
+                onAccount = { showAccount = true }
             )
         } else {
             val playlistTracks = selected.trackIds.mapNotNull(trackById::get)
@@ -304,6 +311,19 @@ fun PlaylistsScreen(
             }
         )
     }
+
+    if (showAccount) {
+        AccountSheet(
+            onDismiss = { showAccount = false },
+            onPlayTracks = { tracks ->
+                showAccount = false
+                onPlayAccountPlaylist(tracks)
+            },
+            onSaveTrack = onSaveAccountTrack,
+            savingKeys = accountSavingKeys,
+            downloadedKeys = accountDownloadedKeys
+        )
+    }
 }
 
 private enum class PlaylistShelfMode(val label: String) {
@@ -337,7 +357,8 @@ private fun PlaylistOverview(
     onDeleteOnlinePlaylist: (String) -> Unit,
     onAddToOnlinePlaylist: (String, List<String>) -> Unit,
     onRemoveFromOnlinePlaylist: (String, String) -> Unit,
-    onGoOnline: () -> Unit
+    onGoOnline: () -> Unit,
+    onAccount: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -397,7 +418,8 @@ private fun PlaylistOverview(
                     onRenamePlaylist = onRenameOnlinePlaylist,
                     onDeletePlaylist = onDeleteOnlinePlaylist,
                     onRemoveFromPlaylist = onRemoveFromOnlinePlaylist,
-                    onGoOnline = onGoOnline
+                    onGoOnline = onGoOnline,
+                    onAccount = onAccount
                 )
             }
         }
@@ -520,7 +542,8 @@ private fun OnlineFavoriteList(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onRemoveFromPlaylist: (String, String) -> Unit,
-    onGoOnline: () -> Unit
+    onGoOnline: () -> Unit,
+    onAccount: () -> Unit
 ) {
     val favoritesByKey = remember(favorites) { favorites.associateBy { it.key } }
     var openedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -579,7 +602,8 @@ private fun OnlineFavoriteList(
                 onCreatePlaylist = { createDialogOpen = true },
                 onRenamePlaylist = { renameTargetId = it.id },
                 onDeletePlaylist = { deleteTargetId = it.id },
-                onGoOnline = onGoOnline
+                onGoOnline = onGoOnline,
+                onAccount = onAccount
             )
         } else {
             val playlistFavorites = playlist.trackIds.mapNotNull(favoritesByKey::get)
@@ -692,6 +716,7 @@ private fun OnlineFavoriteList(
             }
         )
     }
+
 }
 
 @Composable
@@ -711,7 +736,8 @@ private fun OnlineShelf(
     onCreatePlaylist: () -> Unit,
     onRenamePlaylist: (Playlist) -> Unit,
     onDeletePlaylist: (Playlist) -> Unit,
-    onGoOnline: () -> Unit
+    onGoOnline: () -> Unit,
+    onAccount: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -719,6 +745,53 @@ private fun OnlineShelf(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (favorites.isEmpty() && playlists.isEmpty()) {
+            item(key = "online-empty-account") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "我的在线歌单",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CatCream
+                        )
+                        Text(
+                            text = "登录网易云 / QQ 音乐，打开账号里的歌单",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CatTextTertiary,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.055f))
+                            .border(1.dp, GlassBorder, RoundedCornerShape(50))
+                            .bouncyClickable(pressScale = 0.94f, onClick = onAccount)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_account),
+                            contentDescription = null,
+                            tint = CatLime,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "账号",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = CatCream
+                        )
+                    }
+                }
+            }
             item(key = "empty-online-favorites") {
                 EmptyOnlineFavorites(onGoOnline = onGoOnline)
             }
@@ -754,6 +827,32 @@ private fun OnlineShelf(
                     color = CatTextTertiary
                 )
                 Spacer(Modifier.weight(1f))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.055f))
+                        .border(1.dp, GlassBorder, RoundedCornerShape(50))
+                        .bouncyClickable(pressScale = 0.94f, onClick = onAccount)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_account),
+                        contentDescription = null,
+                        tint = CatLime,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "账号",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = CatCream
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))

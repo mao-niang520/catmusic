@@ -597,6 +597,19 @@
   font-size: 12.5px;
 }
 
+.online-account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+}
+
+.online-account-actions .online-section-note {
+  white-space: nowrap;
+}
+
 .online-section-actions {
   display: flex;
   align-items: center;

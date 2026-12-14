@@ -749,6 +749,15 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                                 viewModel.saveOnlineFavorite(favorite)
                             },
                             onlineSavingKeys = onlineSavingKeys,
+                            onPlayAccountPlaylist = { favorites ->
+                                viewModel.playAccountPlaylist(favorites)
+                                playerOpen = true
+                            },
+                            onSaveAccountTrack = { favorite ->
+                                viewModel.saveOnlineFavorite(favorite)
+                            },
+                            accountSavingKeys = onlineSavingKeys,
+                            accountDownloadedKeys = downloadedOnlineKeys,
                             onGoOnline = {
                                 onlineTabOpened = true
                                 selectedTab = AppTab.Online
@@ -825,16 +834,7 @@ fun CatMusicApp(viewModel: CatMusicViewModel = viewModel()) {
                             modifier = Modifier.fillMaxSize(),
                             active = selectedTab == AppTab.Online,
                             onExit = { selectedTab = AppTab.Library },
-                            onOnlinePlaybackStarted = viewModel::pausePlayback,
-                            onPlayAccountPlaylist = { favorites ->
-                                viewModel.playAccountPlaylist(favorites)
-                                playerOpen = true
-                            },
-                            onSaveAccountTrack = { favorite ->
-                                viewModel.saveOnlineFavorite(favorite)
-                            },
-                            accountSavingKeys = onlineSavingKeys,
-                            accountDownloadedKeys = downloadedOnlineKeys
+                            onOnlinePlaybackStarted = viewModel::pausePlayback
                         )
                     }
                 }

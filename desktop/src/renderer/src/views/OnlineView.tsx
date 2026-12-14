@@ -403,6 +403,33 @@ export function OnlineView(): JSX.Element {
     )
   }
 
+  const accountControls = (
+    <div className="online-accounts">
+      {accounts.map((account) => (
+        <button
+          key={account.source}
+          className="online-account"
+          onClick={(event) => accountMenu(event, account)}
+          title="账号设置"
+        >
+          {account.avatar ? (
+            <img src={account.avatar} alt="" />
+          ) : (
+            <span className="online-account-fallback">{AUTH_LABELS[account.source].slice(0, 1)}</span>
+          )}
+          <span>{account.nickname}</span>
+        </button>
+      ))}
+      <button
+        className={`online-login ${accounts.length === 0 ? 'primary' : ''}`}
+        onClick={() => login(accounts.length > 0 ? accounts[0].source : 'netease')}
+      >
+        <Icon name="user" size={15} />
+        {accounts.length === 0 ? '登录账号' : '添加账号'}
+      </button>
+    </div>
+  )
+
   return (
     <div className="view online-view">
       <header className="view-head online-head">
@@ -418,30 +445,6 @@ export function OnlineView(): JSX.Element {
           </p>
         </div>
         <div className="online-head-right">
-          <div className="online-accounts">
-            {accounts.map((account) => (
-              <button
-                key={account.source}
-                className="online-account"
-                onClick={(event) => accountMenu(event, account)}
-                title="账号设置"
-              >
-                {account.avatar ? (
-                  <img src={account.avatar} alt="" />
-                ) : (
-                  <span className="online-account-fallback">{AUTH_LABELS[account.source].slice(0, 1)}</span>
-                )}
-                <span>{account.nickname}</span>
-              </button>
-            ))}
-            <button
-              className={`online-login ${accounts.length === 0 ? 'primary' : ''}`}
-              onClick={() => login(accounts.length > 0 ? accounts[0].source : 'netease')}
-            >
-              <Icon name="user" size={15} />
-              {accounts.length === 0 ? '登录账号' : '添加账号'}
-            </button>
-          </div>
           <div className="online-badge">
             <span className="dot" />
             在线试听 · 不占本地空间
@@ -646,9 +649,12 @@ export function OnlineView(): JSX.Element {
               <h2>我的歌单</h2>
               <p>从已登录账号读取，点一下打开歌单，可逐首播放或保存。</p>
             </div>
-            <span className="online-section-note">
-              {accountListsLoading ? '正在读取…' : `${accountLists.length} 个`}
-            </span>
+            <div className="online-account-actions">
+              {accountControls}
+              <span className="online-section-note">
+                {accountListsLoading ? '正在读取…' : `${accountLists.length} 个`}
+              </span>
+            </div>
           </div>
           {accountListsLoading ? (
             <div className="online-empty slim">

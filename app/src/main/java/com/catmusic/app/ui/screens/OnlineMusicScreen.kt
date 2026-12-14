@@ -67,18 +67,13 @@ fun OnlineMusicScreen(
     modifier: Modifier = Modifier,
     active: Boolean = true,
     onExit: () -> Unit,
-    onOnlinePlaybackStarted: () -> Unit = {},
-    onPlayAccountPlaylist: (List<OnlineFavorite>) -> Unit = {},
-    onSaveAccountTrack: (OnlineFavorite) -> Unit = {},
-    accountSavingKeys: Set<String> = emptySet(),
-    accountDownloadedKeys: Set<String> = emptySet()
+    onOnlinePlaybackStarted: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeState = rememberUpdatedState(active)
     var webView by remember { mutableStateOf<WebView?>(null) }
     var bridge by remember { mutableStateOf<MusicBridge?>(null) }
-    var showAccount by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val observer = LifecycleEventObserver { _, event ->
@@ -182,44 +177,6 @@ fun OnlineMusicScreen(
             update = { view ->
                 view.visibility = if (active) View.VISIBLE else View.INVISIBLE
             }
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 12.dp, end = 14.dp)
-                .clip(RoundedCornerShape(50))
-                .background(ComposeColor(0xD915171C))
-                .clickable { showAccount = true }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_stat_cat),
-                    contentDescription = null,
-                    tint = ComposeColor(0xFFD9FF57),
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    "账号",
-                    color = ComposeColor(0xFFF5F5F2),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(start = 5.dp)
-                )
-            }
-        }
-    }
-
-    if (showAccount) {
-        AccountSheet(
-            onDismiss = { showAccount = false },
-            onPlayTracks = { tracks ->
-                showAccount = false
-                onPlayAccountPlaylist(tracks)
-            },
-            onSaveTrack = onSaveAccountTrack,
-            savingKeys = accountSavingKeys,
-            downloadedKeys = accountDownloadedKeys
         )
     }
 }

@@ -820,8 +820,8 @@ private fun loginUrl(platform: String): String =
         "https://graph.qq.com/oauth2.0/show?which=Login&display=mobile" +
             "&response_type=code&client_id=100497308" +
             "&redirect_uri=https%3A%2F%2Fy.qq.com%2Fportal%2Fwx_redirect.html" +
-            "%3Flogin_type%3D1%26surl%3Dhttps%3A%2F%2Fy.qq.com%2F" +
-            "&scope=get_user_info%2Cget_app_friends&state=catmusic"
+            "%3Flogin_type%3D1%26surl%3Dhttps%253A%252F%252Fy.qq.com%252F" +
+            "&scope=get_user_info%2Cget_app_friends&state=state"
     } else {
         "https://music.163.com/#/login"
     }

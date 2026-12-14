@@ -1,8 +1,14 @@
-# CatMusic 1.37.2
+# CatMusic 1.38.0
 
 一只爱听歌的猫。CatMusic 是一个本地优先的 Android 音乐播放器，使用 Kotlin + Jetpack Compose + Media3 构建；本地曲库、歌词、歌单与统计只保存在设备上，另有一个基于 MusicDL 轻听的「在线」页，可搜索、试听并按键选音质保存歌曲。
 
-> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪、Mineradio 风粒子星球、在线收藏/歌单、账号扫码登录、登录歌单逐首播放与下载、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.11.0 安装包见 `desktop/release/`。
+> 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪、Mineradio 风粒子星球、在线收藏/歌单、账号扫码登录、登录歌单逐首播放与下载、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.11.1 安装包见 `desktop/release/`。
+
+## 1.38.0 的主要变化
+
+- **修复 QQ 登录「提交参数错误」**：旧版授权地址里的 `surl` 只编码了一层，QQ 登录服务拒绝提交。现在改用 `graph.qq.com/oauth2.0/show?which=Login&display=mobile` 的手机版完整账号密码登录页，并把 `surl` 双层编码为 `https%253A%252F%252Fy.qq.com%252F`，同时带上 `state=state`。界面文案同步改为「用 QQ 账号密码登录，按页面提示授权」。
+- **账号入口移到在线歌单**：在线音乐页右上角不再放账号按钮；现在「在线歌单 → 我的在线歌单」标题右侧有「账号」按钮，点开后仍是同一个账号面板（网易云 / QQ 音乐登录、登录后我的歌单、逐首播放与下载）。还没有在线歌单时，空状态里也会显示「账号」入口。
+- **说明**：本轮仍未连接手机或模拟器，1.38.0 只完成编译、签名和包内容校验；QQ 登录的参数修复需要在真机上用账号实际提交一次确认。
 
 ## 1.37.2 的主要变化
 
@@ -307,16 +313,16 @@ Kotlin 侧 `app/src/main/java/com/catmusic/app/ui/screens/SoundFieldScreen.kt` �
 最终 APK：
 
 ```
-D:\catmusic\release\CatMusic-v1.37.2.apk
+D:\catmusic\release\CatMusic-v1.38.0.apk
 ```
 
-- 版本：`versionCode 80` / `versionName 1.37.2`
-- SHA-256：`FE478F5D3CF499B6878A654CF8BDA124639B12552CE55354C0CA9A8C96C62A44`
-- 大小：4,540,661 字节
+- 版本：`versionCode 81` / `versionName 1.38.0`
+- SHA-256：`89C53E14EC2BD7717B3EFD682968A13B90DAE75FAA7B2B11F151291CCB238333`
+- 大小：4,541,209 字节
 - 使用原 `keystore/catmusic-release.jks` 签名；签名证书 SHA-256 仍是 `2f6c7f911a0f4b19762384fef6993a531d31d4da0ba305f6621d8943ad0a8402`。
 
 ```powershell
-adb install -r "D:\catmusic\release\CatMusic-v1.37.2.apk"
+adb install -r "D:\catmusic\release\CatMusic-v1.38.0.apk"
 ```
 
 Android 13 及以上首次进入会请求通知权限，用于在通知栏 / Vivo OriginOS 灵动岛显示媒体播放信息；不授权仍可正常播放，只是系统媒体卡片可能不出现。桌面歌词另外需要系统悬浮窗权限，只有手动点播放页的「浮」或媒体通知的「桌面歌词」时才会请求授权。
