@@ -375,7 +375,7 @@ private fun LoginPane(
             if (platform == AccountPlaylists.NETEASE) {
                 "打开网易云音乐网页版，用手机号或扫码登录，登录后会自动读取歌单。"
             } else {
-                "打开 QQ 音乐网页版，用 QQ 授权或手机号登录；登录完成后保持此页打开。"
+                "用 QQ 账号密码登录，按页面提示授权；登录完成后保持此页打开。"
             },
             color = CatTextTertiary,
             fontSize = 11.sp,
@@ -816,8 +816,15 @@ private fun PlaylistRow(
 }
 
 private fun loginUrl(platform: String): String =
-    if (platform == AccountPlaylists.QQ) "https://y.qq.com/"
-    else "https://music.163.com/#/login"
+    if (platform == AccountPlaylists.QQ) {
+        "https://graph.qq.com/oauth2.0/show?which=Login&display=mobile" +
+            "&response_type=code&client_id=100497308" +
+            "&redirect_uri=https%3A%2F%2Fy.qq.com%2Fportal%2Fwx_redirect.html" +
+            "%3Flogin_type%3D1%26surl%3Dhttps%3A%2F%2Fy.qq.com%2F" +
+            "&scope=get_user_info%2Cget_app_friends&state=catmusic"
+    } else {
+        "https://music.163.com/#/login"
+    }
 
 private fun sessionCookie(platform: String): String {
     val manager = CookieManager.getInstance()

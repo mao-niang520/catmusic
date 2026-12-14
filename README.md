@@ -1,12 +1,17 @@
-# CatMusic 1.37.1
+# CatMusic 1.37.2
 
 一只爱听歌的猫。CatMusic 是一个本地优先的 Android 音乐播放器，使用 Kotlin + Jetpack Compose + Media3 构建；本地曲库、歌词、歌单与统计只保存在设备上，另有一个基于 MusicDL 轻听的「在线」页，可搜索、试听并按键选音质保存歌曲。
 
 > 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪、Mineradio 风粒子星球、在线收藏/歌单、账号扫码登录、登录歌单逐首播放与下载、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.11.0 安装包见 `desktop/release/`。
 
+## 1.37.2 的主要变化
+
+- **QQ 登录页直达**：QQ 音乐手机网页版首页只有「下载 APP」，没有任何登录入口。现在 QQ 标签直接打开 QQ 互联 OAuth 登录页（`graph.qq.com`，`client_id=100497308`，回调 `y.qq.com/portal/wx_redirect.html`），页面提供 QQ 账号密码登录和授权，登录后回调页会自动写入 QQ 音乐 Cookie。
+- **QQ 文案与页面匹配**：QQ 标签不再提示扫码，改为「用 QQ 账号密码登录，按页面提示授权」；登录成功后仍由每秒轮询 Cookie 自动进入账号面板。
+
 ## 1.37.1 的主要变化
 
-- **修复登录平台切换**：账号面板切换「网易云 / QQ 音乐」时会重建 WebView，不再把上一个平台的登录页留在下面；QQ 标签现在加载 QQ 音乐网页版。
+- **修复登录平台切换**：账号面板切换「网易云 / QQ 音乐」时会重建 WebView，不再把上一个平台的登录页留在下面。
 - **移动端登录页**：WebView 改用 Android 手机 UA，登录页按手机版排版；文案改为手机号 / QQ 授权 / 扫码登录，不再提示用同一台手机扫码。
 - **登录态自动识别**：除拦截请求头外，每秒轮询 WebView Cookie，登录成功后账号面板会自动出现，不需要手动刷新或重新打开。
 - **无设备说明**：本轮仍未连接手机或模拟器，以上改动只完成编译、签名和包内容验证，需要真机确认 QQ 授权页与登录后的歌单读取。
@@ -302,16 +307,16 @@ Kotlin 侧 `app/src/main/java/com/catmusic/app/ui/screens/SoundFieldScreen.kt` �
 最终 APK：
 
 ```
-D:\catmusic\release\CatMusic-v1.37.1.apk
+D:\catmusic\release\CatMusic-v1.37.2.apk
 ```
 
-- 版本：`versionCode 79` / `versionName 1.37.1`
-- SHA-256：`42DE2844DE7C6B3B8A696246FC930EC3892D68970F666B9BE207CDD9F1917726`
+- 版本：`versionCode 80` / `versionName 1.37.2`
+- SHA-256：`FE478F5D3CF499B6878A654CF8BDA124639B12552CE55354C0CA9A8C96C62A44`
 - 大小：4,540,661 字节
 - 使用原 `keystore/catmusic-release.jks` 签名；签名证书 SHA-256 仍是 `2f6c7f911a0f4b19762384fef6993a531d31d4da0ba305f6621d8943ad0a8402`。
 
 ```powershell
-adb install -r "D:\catmusic\release\CatMusic-v1.37.1.apk"
+adb install -r "D:\catmusic\release\CatMusic-v1.37.2.apk"
 ```
 
 Android 13 及以上首次进入会请求通知权限，用于在通知栏 / Vivo OriginOS 灵动岛显示媒体播放信息；不授权仍可正常播放，只是系统媒体卡片可能不出现。桌面歌词另外需要系统悬浮窗权限，只有手动点播放页的「浮」或媒体通知的「桌面歌词」时才会请求授权。
