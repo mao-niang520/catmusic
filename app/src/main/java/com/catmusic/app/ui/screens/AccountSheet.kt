@@ -38,6 +38,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -362,93 +363,100 @@ private fun LoginPane(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+
     Column(modifier.fillMaxWidth()) {
         Text(
-            "用手机扫码，或在页面里登录",
+            "在页面里登录你的音乐账号",
             color = CatCream,
             fontSize = 15.sp,
             fontWeight = FontWeight.Medium
         )
         Text(
             if (platform == AccountPlaylists.NETEASE) {
-                "打开网易云音乐网页版，扫码或账号登录后会自动读取歌单。"
+                "打开网易云音乐网页版，用手机号或扫码登录，登录后会自动读取歌单。"
             } else {
-                "在 QQ 音乐网页版扫码或账号登录；登录完成后保持此页打开。"
+                "打开 QQ 音乐网页版，用 QQ 授权或手机号登录；登录完成后保持此页打开。"
             },
             color = CatTextTertiary,
             fontSize = 11.sp,
             lineHeight = 16.sp,
             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
         )
-        AndroidView(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 360.dp)
-                .weight(1f)
-                .clip(RoundedCornerShape(18.dp)),
-            factory = { ctx ->
-                val web = WebView(ctx)
-                web.apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    setBackgroundColor(AndroidColor.rgb(10, 11, 14))
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        databaseEnabled = true
-                        javaScriptCanOpenWindowsAutomatically = true
-                        setSupportMultipleWindows(false)
-                        mediaPlaybackRequiresUserGesture = false
-                        builtInZoomControls = false
-                        displayZoomControls = false
-                        cacheMode = WebSettings.LOAD_DEFAULT
-                        userAgentString =
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-                                "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                                "Chrome/131.0.0.0 Safari/537.36"
-                    }
-                    CookieManager.getInstance().apply {
-                        setAcceptCookie(true)
-                        setAcceptThirdPartyCookies(web, true)
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView,
-                            request: WebResourceRequest
-                        ): WebResourceResponse? {
-                            val host = request.url.host.orEmpty()
-                            val relevant = if (platform == AccountPlaylists.NETEASE) {
-                                host.endsWith("music.163.com")
-                            } else {
-                                host.endsWith("qq.com")
-                            }
-                            if (relevant) {
-                                val cookie = request.requestHeaders.entries
-                                    .firstOrNull { it.key.equals("Cookie", true) }
-                                    ?.value
-                                    .orEmpty()
-                                if (AccountPlaylists.hasSession(platform, cookie)) {
-                                    view.post { onCookie(cookie) }
-                                }
-                            }
-                            return super.shouldInterceptRequest(view, request)
+        // Recreate the WebView when the platform changes. A reused WebView
+        // keeps the previous provider's page and cookies, which made the QQ
+        // tab show the NetEase login form.
+        key(platform) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 360.dp)
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp)),
+                factory = { ctx ->
+                    val web = WebView(ctx)
+                    web.apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(AndroidColor.rgb(10, 11, 14))
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            @Suppress("DEPRECATION")
+                            databaseEnabled = true
+                            javaScriptCanOpenWindowsAutomatically = true
+                            setSupportMultipleWindows(false)
+                            mediaPlaybackRequiresUserGesture = false
+                            builtInZoomControls = false
+                            displayZoomControls = false
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                            userAgentString =
+                                "Mozilla/5.0 (Linux; Android 14; Pixel 8) " +
+                                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                                    "Chrome/126.0.0.0 Mobile Safari/537.36"
                         }
+                        CookieManager.getInstance().apply {
+                            setAcceptCookie(true)
+                            setAcceptThirdPartyCookies(web, true)
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): WebResourceResponse? {
+                                val host = request.url.host.orEmpty()
+                                val relevant = if (platform == AccountPlaylists.NETEASE) {
+                                    host.endsWith("music.163.com")
+                                } else {
+                                    host.endsWith("qq.com")
+                                }
+                                if (relevant) {
+                                    val cookie = request.requestHeaders.entries
+                                        .firstOrNull { it.key.equals("Cookie", true) }
+                                        ?.value
+                                        .orEmpty()
+                                    if (AccountPlaylists.hasSession(platform, cookie)) {
+                                        view.post { onCookie(cookie) }
+                                    }
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+                        }
+                        loadUrl(loginUrl(platform))
                     }
-                    loadUrl(loginUrl(platform))
+                    web
+                },
+                onRelease = { view ->
+                    runCatching {
+                        view.stopLoading()
+                        view.destroy()
+                    }
                 }
-                web
-            },
-            onRelease = { view ->
-                runCatching {
-                    view.stopLoading()
-                    view.destroy()
-                }
-            }
-        )
+            )
+        }
         Text(
-            "扫码完成后保持此页打开几秒，账号会自动出现。",
+            "登录完成后保持此页打开几秒，账号会自动出现。",
             color = CatTextTertiary,
             fontSize = 10.sp,
             modifier = Modifier.padding(top = 8.dp)

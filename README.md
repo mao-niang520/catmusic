@@ -1,8 +1,15 @@
-# CatMusic 1.37.0
+# CatMusic 1.37.1
 
 一只爱听歌的猫。CatMusic 是一个本地优先的 Android 音乐播放器，使用 Kotlin + Jetpack Compose + Media3 构建；本地曲库、歌词、歌单与统计只保存在设备上，另有一个基于 MusicDL 轻听的「在线」页，可搜索、试听并按键选音质保存歌曲。
 
 > 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪、Mineradio 风粒子星球、在线收藏/歌单、账号扫码登录、登录歌单逐首播放与下载、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.11.0 安装包见 `desktop/release/`。
+
+## 1.37.1 的主要变化
+
+- **修复登录平台切换**：账号面板切换「网易云 / QQ 音乐」时会重建 WebView，不再把上一个平台的登录页留在下面；QQ 标签现在加载 QQ 音乐网页版。
+- **移动端登录页**：WebView 改用 Android 手机 UA，登录页按手机版排版；文案改为手机号 / QQ 授权 / 扫码登录，不再提示用同一台手机扫码。
+- **登录态自动识别**：除拦截请求头外，每秒轮询 WebView Cookie，登录成功后账号面板会自动出现，不需要手动刷新或重新打开。
+- **无设备说明**：本轮仍未连接手机或模拟器，以上改动只完成编译、签名和包内容验证，需要真机确认 QQ 授权页与登录后的歌单读取。
 
 ## 1.37.0 的主要变化
 
@@ -295,16 +302,16 @@ Kotlin 侧 `app/src/main/java/com/catmusic/app/ui/screens/SoundFieldScreen.kt` �
 最终 APK：
 
 ```
-D:\catmusic\release\CatMusic-v1.37.0.apk
+D:\catmusic\release\CatMusic-v1.37.1.apk
 ```
 
-- 版本：`versionCode 78` / `versionName 1.37.0`
-- SHA-256：`1F6253D0C5BBF9C608F03845BF8828A26769C4B7DB840409CF9F1DDB135E4FB3`
+- 版本：`versionCode 79` / `versionName 1.37.1`
+- SHA-256：`42DE2844DE7C6B3B8A696246FC930EC3892D68970F666B9BE207CDD9F1917726`
 - 大小：4,540,661 字节
 - 使用原 `keystore/catmusic-release.jks` 签名；签名证书 SHA-256 仍是 `2f6c7f911a0f4b19762384fef6993a531d31d4da0ba305f6621d8943ad0a8402`。
 
 ```powershell
-adb install -r "D:\catmusic\release\CatMusic-v1.37.0.apk"
+adb install -r "D:\catmusic\release\CatMusic-v1.37.1.apk"
 ```
 
 Android 13 及以上首次进入会请求通知权限，用于在通知栏 / Vivo OriginOS 灵动岛显示媒体播放信息；不授权仍可正常播放，只是系统媒体卡片可能不出现。桌面歌词另外需要系统悬浮窗权限，只有手动点播放页的「浮」或媒体通知的「桌面歌词」时才会请求授权。
