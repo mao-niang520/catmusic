@@ -1,8 +1,17 @@
-# CatMusic 1.38.0
+# CatMusic 1.39.0
 
 一只爱听歌的猫。CatMusic 是一个本地优先的 Android 音乐播放器，使用 Kotlin + Jetpack Compose + Media3 构建；本地曲库、歌词、歌单与统计只保存在设备上，另有一个基于 MusicDL 轻听的「在线」页，可搜索、试听并按键选音质保存歌曲。
 
 > 桌面版：Windows 播放器 **CatMusic Desktop**（Electron + React，Mineradio 风格首页、极光播放页、双语歌词、聆听统计、睡眠定时、自定义背景、独立桌面歌词窗、QQ 音乐 + 网易云 + 咪咕 + 酷我 + 酷狗五平台在线搜索与音源开关、播放页粒子/音浪、Mineradio 风粒子星球、在线收藏/歌单、账号扫码登录、登录歌单逐首播放与下载、换机迁移、高刷丝滑动效）在 [`desktop/`](desktop/README.md)，v1.11.1 安装包见 `desktop/release/`。
+
+## 1.39.0 的主要变化
+
+- **QQ 登录改成应用内原生扫码**：1.38.0 的 QQ 网页登录地址在真机仍然提示「提交参数错误」，这条路不再使用。现在选择「QQ 音乐」后会直接显示 QQ 官方网关生成的二维码，用另一台设备或另一台手机的 QQ「扫一扫」并确认授权即可；授权成功后用 `QQConnectLogin.LoginServer.QQLogin` 换取音乐凭证，全程不输入 QQ 密码，也不依赖网页表单或 WebView。
+- **原生 QQ 登录协议本地实现**：`QqQrLogin.kt` 完成 `ptqrshow` 生成二维码、`ptqrlogin` 轮询、登录跳转收集 `p_skey`、QQ 互联 OAuth 换码和 musicu.fcg 登录，Cookie 按域名隔离；二维码状态（等待扫码 / 已扫码待确认 / 过期 / 取消）都有明确提示，可随时刷新。
+- **修复网易云账号歌单打不开**：旧接口只读顶层 `playlist`，但当前返回的是 `result` 且歌曲字段是旧版 `artists` / `album` / `duration`，所以总是提示「歌单不存在或没有权限」。现在改用 `api/v6/playlist/detail`，同时兼容 `playlist` / `result` / `data` 和新旧歌曲字段。
+- **账号入口更直接**：歌单页顶部「本地歌单 / 在线收藏」栏右侧现在始终有「账号」按钮；只要已登录，进入在线收藏就会直接看到横向「我的账号歌单」封面条，**点歌单封面就加载并整张播放**，不用再进账号面板同步。账号面板关闭、登录完成或换账号后会自动重新同步。
+- **QQ 账号歌单列表同步更新**：读取歌单改用 `music.musicasset.PlaylistBaseRead / GetPlaylistByUin`，兼容 `v_playlist` / `v_list` / `disslist` 三种字段结构。
+- **验证与限制**：`compileDebugKotlin`、`assembleRelease` 均通过；Kotlin 侧实际跑了二维码生成和等待轮询测试（二维码 446 字节、状态 WAITING），网易云 v6 详情接口实测返回 200 首歌。本轮没有连接手机或模拟器，**扫码确认后的授权、歌单回调与整单起播仍需真机确认**。
 
 ## 1.38.0 的主要变化
 
@@ -313,16 +322,16 @@ Kotlin 侧 `app/src/main/java/com/catmusic/app/ui/screens/SoundFieldScreen.kt` �
 最终 APK：
 
 ```
-D:\catmusic\release\CatMusic-v1.38.0.apk
+D:\catmusic\release\CatMusic-v1.39.0.apk
 ```
 
-- 版本：`versionCode 81` / `versionName 1.38.0`
-- SHA-256：`89C53E14EC2BD7717B3EFD682968A13B90DAE75FAA7B2B11F151291CCB238333`
-- 大小：4,541,209 字节
+- 版本：`versionCode 82` / `versionName 1.39.0`
+- SHA-256：`FD70DDB97EF9407A1F94B3244C11F80B9E596DE7D96A24CC2BBDD5325708FA03`
+- 大小：4,557,593 字节
 - 使用原 `keystore/catmusic-release.jks` 签名；签名证书 SHA-256 仍是 `2f6c7f911a0f4b19762384fef6993a531d31d4da0ba305f6621d8943ad0a8402`。
 
 ```powershell
-adb install -r "D:\catmusic\release\CatMusic-v1.38.0.apk"
+adb install -r "D:\catmusic\release\CatMusic-v1.39.0.apk"
 ```
 
 Android 13 及以上首次进入会请求通知权限，用于在通知栏 / Vivo OriginOS 灵动岛显示媒体播放信息；不授权仍可正常播放，只是系统媒体卡片可能不出现。桌面歌词另外需要系统悬浮窗权限，只有手动点播放页的「浮」或媒体通知的「桌面歌词」时才会请求授权。

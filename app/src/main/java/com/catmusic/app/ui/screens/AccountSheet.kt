@@ -2,6 +2,7 @@ package com.catmusic.app.ui.screens
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -12,6 +13,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,8 +30,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -38,6 +42,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +69,7 @@ import com.catmusic.app.data.AccountPlaylists
 import com.catmusic.app.data.AccountProfile
 import com.catmusic.app.data.AccountSession
 import com.catmusic.app.data.OnlineFavorite
+import com.catmusic.app.data.QqQrLogin
 import com.catmusic.app.ui.theme.CatBg
 import com.catmusic.app.ui.theme.CatCream
 import com.catmusic.app.ui.theme.CatLime
@@ -239,11 +248,24 @@ fun AccountSheet(
             Spacer(Modifier.height(14.dp))
 
             when {
-                profile == null -> LoginPane(
-                    platform = platform,
-                    onCookie = { detectedCookie = it },
-                    modifier = Modifier.weight(1f)
-                )
+                profile == null -> {
+                    if (platform == AccountPlaylists.QQ) {
+                        QqQrLoginPane(
+                            onProfile = { loaded ->
+                                AccountSession.save(context, loaded)
+                                profile = loaded
+                                notice = "已登录 ${loaded.nickname}"
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        LoginPane(
+                            platform = platform,
+                            onCookie = { detectedCookie = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
                 openedPlaylist != null -> AccountPlaylistDetail(
                     playlist = openedPlaylist!!,
                     tracks = openedTracks,
@@ -355,6 +377,178 @@ private fun PlatformTab(
     }
 }
 
+@Composable
+private fun QqQrLoginPane(
+    onProfile: (AccountProfile) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var generation by remember { mutableIntStateOf(0) }
+    var session by remember { mutableStateOf<QqQrLogin.QrSession?>(null) }
+    var qrBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var generating by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf("正在生成二维码…") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(generation) {
+        generating = true
+        session = null
+        qrBitmap = null
+        error = null
+        status = "正在生成二维码…"
+        val created = QqQrLogin.create()
+        val qr = created.getOrNull()
+        if (qr == null) {
+            status = "二维码生成失败"
+            error = created.exceptionOrNull()?.message ?: "网络不可用，请稍后重试"
+            generating = false
+            return@LaunchedEffect
+        }
+        val bitmap = withContext(Dispatchers.Default) {
+            BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)?.asImageBitmap()
+        }
+        if (bitmap == null) {
+            status = "二维码图片无法显示"
+            error = "QQ 返回的二维码无法识别，请刷新重试"
+            generating = false
+            return@LaunchedEffect
+        }
+        qrBitmap = bitmap
+        session = qr
+        status = "等待手机 QQ 扫码"
+        generating = false
+    }
+
+    LaunchedEffect(session) {
+        val current = session ?: return@LaunchedEffect
+        while (isActive) {
+            delay(2_200)
+            val result = QqQrLogin.poll(current)
+            val poll = result.getOrNull()
+            if (poll == null) {
+                status = "网络波动，正在重试…"
+                continue
+            }
+            when (poll.state) {
+                QqQrLogin.State.WAITING -> status = "等待手机 QQ 扫码"
+                QqQrLogin.State.SCANNED -> status = "已扫码，请在手机上确认登录"
+                QqQrLogin.State.EXPIRED -> {
+                    status = "二维码已过期，请点下方刷新"
+                    return@LaunchedEffect
+                }
+                QqQrLogin.State.REFUSED -> {
+                    status = "已在手机 QQ 上取消登录"
+                    return@LaunchedEffect
+                }
+                QqQrLogin.State.FAILED -> {
+                    status = poll.message ?: "登录失败，请刷新重试"
+                    return@LaunchedEffect
+                }
+                QqQrLogin.State.SUCCESS -> {
+                    val cookie = poll.cookie ?: return@LaunchedEffect
+                    status = "登录成功，正在读取歌单…"
+                    val loaded = AccountPlaylists.loadProfile(
+                        context,
+                        AccountPlaylists.QQ,
+                        cookie
+                    ).getOrNull() ?: AccountProfile(
+                        platform = AccountPlaylists.QQ,
+                        cookie = cookie,
+                        nickname = "QQ 音乐用户",
+                        uid = poll.uin.orEmpty(),
+                        avatar = "https://q1.qlogo.cn/g?b=qq&nk=${poll.uin.orEmpty()}&s=100"
+                    )
+                    onProfile(loaded)
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(top = 4.dp, bottom = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                "用手机 QQ 扫码登录",
+                color = CatCream,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                "打开手机 QQ 的「扫一扫」，扫描下方二维码并确认授权。二维码由 QQ 官方登录网关生成，不需要在页面里输入账号密码。",
+                color = CatTextTertiary,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(236.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color.White)
+                .padding(12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val bitmap = qrBitmap
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "QQ 登录二维码",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (generating) {
+                CircularProgressIndicator(color = CatLime, strokeWidth = 2.dp)
+            } else {
+                Text("二维码暂不可用", color = Color(0xFF444444), fontSize = 12.sp)
+            }
+        }
+        Text(
+            status,
+            color = if (error != null) Color(0xFFFF9DB2) else CatTextSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 12.dp)
+        )
+        error?.let { message ->
+            Text(
+                message,
+                color = Color(0xFFFF9DB2),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .padding(top = 14.dp)
+                .clip(RoundedCornerShape(50))
+                .background(CatSurfaceRaised)
+                .clickable(enabled = !generating) { generation += 1 }
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (generating) "生成中…" else "刷新二维码",
+                color = CatLime,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Text(
+            "若扫码后手机提示异常，可在 QQ 里退出当前登录设备后重新扫码。",
+            color = CatTextTertiary,
+            fontSize = 10.sp,
+            lineHeight = 15.sp,
+            modifier = Modifier.padding(top = 14.dp)
+        )
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun LoginPane(
@@ -372,11 +566,7 @@ private fun LoginPane(
             fontWeight = FontWeight.Medium
         )
         Text(
-            if (platform == AccountPlaylists.NETEASE) {
-                "打开网易云音乐网页版，用手机号或扫码登录，登录后会自动读取歌单。"
-            } else {
-                "用 QQ 账号密码登录，按页面提示授权；登录完成后保持此页打开。"
-            },
+            "打开网易云音乐网页版，用手机号或扫码登录，登录后会自动读取歌单。",
             color = CatTextTertiary,
             fontSize = 11.sp,
             lineHeight = 16.sp,

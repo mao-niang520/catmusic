@@ -124,11 +124,14 @@ object AccountPlaylists {
 
     private fun neteaseTracks(profile: AccountProfile, playlistId: String): List<OnlineFavorite> {
         val root = requestJson(
-            "https://music.163.com/api/playlist/detail?id=${enc(playlistId)}&n=1000",
+            "https://music.163.com/api/v6/playlist/detail?id=${enc(playlistId)}&n=1000&s=0",
             profile.cookie,
             "https://music.163.com/"
         )
-        val playlist = root.optJSONObject("playlist") ?: error("歌单不存在或没有权限")
+        val playlist = root.optJSONObject("playlist")
+            ?: root.optJSONObject("result")
+            ?: root.optJSONObject("data")
+            ?: error("歌单不存在或没有权限")
         val songs = playlist.optJSONArray("tracks") ?: JSONArray()
         val result = ArrayList<OnlineFavorite>(songs.length())
         for (i in 0 until songs.length()) {
@@ -164,30 +167,61 @@ object AccountPlaylists {
     }
 
     private fun qqPlaylists(profile: AccountProfile): List<Playlist> {
-        val url = "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss" +
-            "?hostuin=${enc(profile.uid)}&sin=0&size=200&format=json" +
-            "&inCharset=utf8&outCharset=utf-8&ct=24&cv=0"
-        val root = requestJson(url, profile.cookie, "https://y.qq.com/")
-        val data = root.optJSONObject("data")
-        val array = data?.optJSONArray("disslist")
-            ?: data?.optJSONArray("v_list")
-            ?: data?.optJSONArray("list")
+        val payload = JSONObject().apply {
+            put("comm", JSONObject().apply {
+                put("ct", 24)
+                put("cv", 4747474)
+                put("platform", "yqq.json")
+                put("chid", "0")
+                put("uin", profile.uid.toLongOrNull() ?: 0L)
+                put("g_tk", 5381)
+                put("g_tk_new_20200303", 5381)
+                put("format", "json")
+                put("inCharset", "utf-8")
+                put("outCharset", "utf-8")
+                put("notice", 0)
+                put("need_new_code", 1)
+            })
+            put("req_0", JSONObject().apply {
+                put("module", "music.musicasset.PlaylistBaseRead")
+                put("method", "GetPlaylistByUin")
+                put("param", JSONObject().put("uin", profile.uid))
+            })
+        }
+        val root = requestJson(
+            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            profile.cookie,
+            "https://y.qq.com/",
+            payload.toString()
+        )
+        val req = root.optJSONObject("req_0")
+        if (req != null && req.optInt("code", 0) != 0) {
+            error(req.optString("message").ifBlank { "歌单加载失败" })
+        }
+        val data = req?.optJSONObject("data") ?: root.optJSONObject("data") ?: root
+        val array = data.optJSONArray("v_playlist")
+            ?: data.optJSONArray("v_list")
+            ?: data.optJSONArray("disslist")
             ?: JSONArray()
         return buildList {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
-                val id = item.optString("dissid")
-                    .ifBlank { item.optString("tid") }
+                val id = item.optString("tid")
+                    .ifBlank { item.optString("dissid") }
                     .ifBlank { item.optString("dirId") }
                 if (id.isBlank()) continue
                 add(
                     Playlist(
                         id = id,
-                        name = item.optString("dissname")
+                        name = item.optString("dirName")
+                            .ifBlank { item.optString("dissname") }
                             .ifBlank { item.optString("name") }
                             .ifBlank { "未命名歌单" },
-                        cover = item.optString("logo").takeIf { it.startsWith("http") },
-                        count = item.optInt("songnum", item.optInt("song_count", 0))
+                        cover = item.optString("picUrl")
+                            .ifBlank { item.optString("bigpicUrl") }
+                            .ifBlank { item.optString("logo") }
+                            .takeIf { it.startsWith("http") },
+                        count = item.optInt("songNum", item.optInt("songnum", 0))
                     )
                 )
             }
@@ -215,17 +249,18 @@ object AccountPlaylists {
         val title = song.optString("name").trim()
         if (id.isBlank() || title.isBlank()) return null
         val artists = ArrayList<String>()
-        song.optJSONArray("ar")?.let { array ->
+        (song.optJSONArray("ar") ?: song.optJSONArray("artists"))?.let { array ->
             for (i in 0 until array.length()) {
                 array.optJSONObject(i)?.optString("name")?.takeIf { it.isNotBlank() }?.let {
                     artists.add(it)
                 }
             }
         }
-        val albumObj = song.optJSONObject("al")
+        val albumObj = song.optJSONObject("al") ?: song.optJSONObject("album")
         val album = albumObj?.optString("name").orEmpty()
         val cover = albumObj?.optString("picUrl")?.takeIf { it.startsWith("http") }
-        val durationMs = song.optLong("dt", 0L).coerceAtLeast(0L)
+        val durationMs = (if (song.has("dt")) song.optLong("dt", 0L) else song.optLong("duration", 0L))
+            .coerceAtLeast(0L)
         val artist = artists.joinToString(" / ").ifBlank { "未知歌手" }
         return favorite(
             source = NETEASE,
@@ -318,7 +353,12 @@ object AccountPlaylists {
         )
     }
 
-    private fun requestJson(url: String, cookie: String, referer: String): JSONObject {
+    private fun requestJson(
+        url: String,
+        cookie: String,
+        referer: String,
+        postBody: String? = null
+    ): JSONObject {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -330,6 +370,12 @@ object AccountPlaylists {
                 setRequestProperty("Accept-Encoding", "identity")
                 setRequestProperty("Referer", referer)
                 setRequestProperty("Cookie", cookie)
+            }
+            if (postBody != null) {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json;charset=utf-8")
+                connection.outputStream.use { it.write(postBody.toByteArray(Charsets.UTF_8)) }
             }
             if (connection.responseCode !in 200..299) {
                 error("网络请求失败（HTTP ${connection.responseCode}）")

@@ -1,5 +1,6 @@
 package com.catmusic.app.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -54,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +68,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,7 +78,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.catmusic.app.R
+import com.catmusic.app.data.AccountPlaylists
+import com.catmusic.app.data.AccountProfile
+import com.catmusic.app.data.AccountSession
 import com.catmusic.app.data.OnlineFavorite
 import com.catmusic.app.data.Playlist
 import com.catmusic.app.data.Track
@@ -103,6 +111,9 @@ import com.catmusic.app.util.formatCompactDuration
 import com.catmusic.app.util.formatPlaylistUpdated
 import com.catmusic.app.util.formatSongDuration
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PlaylistsScreen(
@@ -148,6 +159,7 @@ fun PlaylistsScreen(
     var addTracksTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var shelfMode by rememberSaveable { mutableStateOf(PlaylistShelfMode.LOCAL) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
+    var accountRefreshKey by rememberSaveable { mutableStateOf(0) }
 
     val trackById = remember(tracks) { tracks.associateBy { it.id } }
     val openedPlaylist = playlists.firstOrNull { it.id == openedPlaylistId }
@@ -209,7 +221,8 @@ fun PlaylistsScreen(
                 onAddToOnlinePlaylist = onAddToOnlinePlaylist,
                 onRemoveFromOnlinePlaylist = onRemoveFromOnlinePlaylist,
                 onGoOnline = onGoOnline,
-                onAccount = { showAccount = true }
+                onAccount = { showAccount = true },
+                accountRefreshKey = accountRefreshKey
             )
         } else {
             val playlistTracks = selected.trackIds.mapNotNull(trackById::get)
@@ -314,9 +327,13 @@ fun PlaylistsScreen(
 
     if (showAccount) {
         AccountSheet(
-            onDismiss = { showAccount = false },
+            onDismiss = {
+                showAccount = false
+                accountRefreshKey += 1
+            },
             onPlayTracks = { tracks ->
                 showAccount = false
+                accountRefreshKey += 1
                 onPlayAccountPlaylist(tracks)
             },
             onSaveTrack = onSaveAccountTrack,
@@ -358,20 +375,50 @@ private fun PlaylistOverview(
     onAddToOnlinePlaylist: (String, List<String>) -> Unit,
     onRemoveFromOnlinePlaylist: (String, String) -> Unit,
     onGoOnline: () -> Unit,
-    onAccount: () -> Unit
+    onAccount: () -> Unit,
+    accountRefreshKey: Int
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        PlaylistShelfSwitch(
-            selected = shelfMode,
-            onSelect = onShelfModeChange,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp)
-        )
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PlaylistShelfSwitch(
+                selected = shelfMode,
+                onSelect = onShelfModeChange,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(1.dp, GlassBorder, RoundedCornerShape(50))
+                    .bouncyClickable(pressScale = 0.94f, onClick = onAccount)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_account),
+                    contentDescription = null,
+                    tint = CatLime,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "账号",
+                    color = CatCream,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
         AnimatedContent(
             targetState = shelfMode,
             modifier = Modifier
@@ -419,7 +466,8 @@ private fun PlaylistOverview(
                     onDeletePlaylist = onDeleteOnlinePlaylist,
                     onRemoveFromPlaylist = onRemoveFromOnlinePlaylist,
                     onGoOnline = onGoOnline,
-                    onAccount = onAccount
+                    onAccount = onAccount,
+                    accountRefreshKey = accountRefreshKey
                 )
             }
         }
@@ -525,6 +573,206 @@ private fun LocalPlaylistList(
 }
 
 @Composable
+private fun AccountPlaylistStrip(
+    refreshKey: Int,
+    isActive: Boolean,
+    openingPlaylistId: String?,
+    onOpenAccount: () -> Unit,
+    onOpenPlaylist: (String, AccountPlaylists.Playlist) -> Unit
+) {
+    val context = LocalContext.current
+    var profiles by remember { mutableStateOf<List<AccountProfile>>(emptyList()) }
+    var items by remember {
+        mutableStateOf<List<Triple<String, AccountPlaylists.Playlist, AccountProfile>>>(emptyList())
+    }
+    var loading by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(refreshKey, isActive) {
+        if (!isActive) return@LaunchedEffect
+        val saved = listOf(AccountPlaylists.NETEASE, AccountPlaylists.QQ).mapNotNull { platform ->
+            AccountSession.load(context, platform)
+        }
+        profiles = saved
+        if (saved.isEmpty()) {
+            items = emptyList()
+            failure = null
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        failure = null
+        val loaded = withContext(Dispatchers.IO) {
+            val result = mutableListOf<Triple<String, AccountPlaylists.Playlist, AccountProfile>>()
+            var firstError: String? = null
+            for (profile in saved) {
+                AccountPlaylists.playlists(context, profile.platform)
+                    .onSuccess { list ->
+                        list.forEach { result += Triple(profile.platform, it, profile) }
+                    }
+                    .onFailure { error ->
+                        if (firstError == null) firstError = error.message ?: "账号歌单加载失败"
+                    }
+            }
+            result.toList() to firstError
+        }
+        items = loaded.first
+        failure = loaded.second
+        loading = false
+    }
+
+    if (profiles.isEmpty()) return
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 13.dp, bottom = 1.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "我的账号歌单",
+                style = MaterialTheme.typography.titleSmall,
+                color = CatCream
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = if (loading) "同步中…" else "${items.size} 个",
+                color = CatTextTertiary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.055f))
+                    .border(1.dp, GlassBorder, RoundedCornerShape(50))
+                    .bouncyClickable(pressScale = 0.94f, onClick = onOpenAccount)
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_account),
+                    contentDescription = null,
+                    tint = CatLime,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "账号与歌单",
+                    color = CatCream,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Text(
+            text = "已登录 ${profiles.joinToString(" · ") { it.nickname }}，点封面整张歌单直接播放",
+            color = CatTextTertiary,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+        if (items.isEmpty()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.04f))
+                    .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 13.dp)
+            ) {
+                Text(
+                    text = if (loading) "正在同步账号里的歌单…" else failure ?: "没有读到账号歌单，点右上角重新同步或切换账号",
+                    color = if (failure != null && !loading) CatTextSecondary else CatTextTertiary,
+                    fontSize = 11.5.sp
+                )
+            }
+        } else {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                items(
+                    items = items,
+                    key = { "${it.first}:${it.second.id}" }
+                ) { (platform, playlist, _) ->
+                    val opening = openingPlaylistId == playlist.id
+                    Column(
+                        modifier = Modifier
+                            .width(106.dp)
+                            .bouncyClickable(pressScale = 0.96f) {
+                                if (openingPlaylistId == null) onOpenPlaylist(platform, playlist)
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(106.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(CatViolet.copy(alpha = 0.5f), CatMint.copy(alpha = 0.3f))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!playlist.cover.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = playlist.cover,
+                                    contentDescription = playlist.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text("♪", color = CatCream, fontSize = 30.sp)
+                            }
+                            if (opening) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.5f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = CatLime,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = playlist.name,
+                            color = CatCream,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        Text(
+                            text = "${if (platform == AccountPlaylists.NETEASE) "网易云" else "QQ"} · ${playlist.count} 首",
+                            color = CatTextTertiary,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            failure?.let {
+                Text(
+                    text = it,
+                    color = CatTextSecondary,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(top = 5.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun OnlineFavoriteList(
     favorites: List<OnlineFavorite>,
     playlists: List<Playlist>,
@@ -543,8 +791,12 @@ private fun OnlineFavoriteList(
     onDeletePlaylist: (String) -> Unit,
     onRemoveFromPlaylist: (String, String) -> Unit,
     onGoOnline: () -> Unit,
-    onAccount: () -> Unit
+    onAccount: () -> Unit,
+    accountRefreshKey: Int
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var openingAccountPlaylist by remember { mutableStateOf<String?>(null) }
     val favoritesByKey = remember(favorites) { favorites.associateBy { it.key } }
     var openedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var createDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -566,9 +818,38 @@ private fun OnlineFavoriteList(
         openedPlaylistId = null
     }
 
-    AnimatedContent(
-        targetState = openedPlaylistId,
-        modifier = Modifier.fillMaxSize(),
+    Column(Modifier.fillMaxSize()) {
+        AccountPlaylistStrip(
+            refreshKey = accountRefreshKey,
+            isActive = isActive,
+            openingPlaylistId = openingAccountPlaylist,
+            onOpenAccount = onAccount,
+            onOpenPlaylist = { platform, playlist ->
+                if (openingAccountPlaylist == null) {
+                    openingAccountPlaylist = playlist.id
+                    scope.launch {
+                        val result = AccountPlaylists.tracks(context, platform, playlist.id)
+                        openingAccountPlaylist = null
+                        result.onSuccess { loaded ->
+                            if (loaded.isNotEmpty()) {
+                                onPlayQueue(loaded, loaded.first().key)
+                            }
+                        }.onFailure { error ->
+                            Toast.makeText(
+                                context,
+                                error.message ?: "歌单加载失败",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            }
+        )
+        AnimatedContent(
+            targetState = openedPlaylistId,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         transitionSpec = {
             if (targetState != null) {
                 (
@@ -583,7 +864,7 @@ private fun OnlineFavoriteList(
             }
         },
         label = "onlinePlaylistNavigation"
-    ) { id ->
+        ) { id ->
         val playlist = playlists.firstOrNull { it.id == id }
         if (playlist == null) {
             OnlineShelf(
@@ -623,6 +904,7 @@ private fun OnlineFavoriteList(
                 onRename = { renameTargetId = playlist.id },
                 onDelete = { deleteTargetId = playlist.id }
             )
+        }
         }
     }
 

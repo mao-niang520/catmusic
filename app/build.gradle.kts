@@ -22,8 +22,8 @@ android {
         applicationId = "com.catmusic.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 81
-        versionName = "1.38.0"
+        versionCode = 82
+        versionName = "1.39.0"
 
         vectorDrawables {
             useSupportLibrary = true
