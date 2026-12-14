@@ -167,6 +167,10 @@ object AccountPlaylists {
     }
 
     private fun qqPlaylists(profile: AccountProfile): List<Playlist> {
+        val musicKey = cookieValue(profile.cookie, "qm_keyst")
+            .ifBlank { cookieValue(profile.cookie, "qqmusic_key") }
+            .ifBlank { cookieValue(profile.cookie, "musickey") }
+        val gtk = if (musicKey.isBlank()) 5381 else gtk(musicKey)
         val payload = JSONObject().apply {
             put("comm", JSONObject().apply {
                 put("ct", 24)
@@ -174,8 +178,8 @@ object AccountPlaylists {
                 put("platform", "yqq.json")
                 put("chid", "0")
                 put("uin", profile.uid.toLongOrNull() ?: 0L)
-                put("g_tk", 5381)
-                put("g_tk_new_20200303", 5381)
+                put("g_tk", gtk)
+                put("g_tk_new_20200303", gtk)
                 put("format", "json")
                 put("inCharset", "utf-8")
                 put("outCharset", "utf-8")
@@ -401,6 +405,22 @@ object AccountPlaylists {
         if (platform == QQ) " QQ 音乐" else "网易云音乐"
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun cookieValue(cookie: String, name: String): String =
+        cookie.split(";").firstNotNullOfOrNull { part ->
+            val index = part.indexOf('=')
+            if (index <= 0) null
+            else {
+                val key = part.substring(0, index).trim()
+                if (key == name) part.substring(index + 1).trim() else null
+            }
+        }.orEmpty()
+
+    private fun gtk(key: String): Int {
+        var hash = 5381
+        for (char in key) hash += (hash shl 5) + char.code
+        return hash and 0x7fffffff
+    }
 
     fun qqUinForTest(cookie: String): String? = qqUin(cookie)
 }
