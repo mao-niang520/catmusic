@@ -186,7 +186,8 @@ body {
 
 /* ── Dialogs ──────────────────────────────────────────── */
 .modal-backdrop,
-.auth-backdrop {
+.auth-backdrop,
+.dl-backdrop {
   animation: veil-in var(--motion-base) ease both;
 }
 @keyframes veil-in {
@@ -200,7 +201,8 @@ body {
 .modal {
   animation: dialog-in var(--motion-base) var(--ease-smooth) both;
 }
-.auth-card {
+.auth-card,
+.dl-card {
   animation: dialog-in var(--motion-slow) var(--ease-smooth) both;
 }
 @keyframes dialog-in {

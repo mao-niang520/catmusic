@@ -11,12 +11,14 @@ import { Icon } from '../components/Icon'
 import { Cover } from '../components/Cover'
 import { OnlineRow } from '../components/OnlineRow'
 import { AuthDialog } from '../components/AuthDialog'
+import { DownloadDialog } from '../components/DownloadDialog'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
 import { useUI } from '../state/ui'
 import type { MenuItem } from '../state/ui'
 import { navigate } from '../lib/router'
 import { onlineKey, onlinePlaceholder, onlinePlayerId } from '../lib/online'
+import { formatBytes } from '../lib/format'
 
 const SUGGESTIONS = ['周杰伦', '告五人', 'Taylor Swift', 'SZA']
 
@@ -39,7 +41,7 @@ export function OnlineView(): JSX.Element {
   const [results, setResults] = useState<OnlineTrack[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [savingId, setSavingId] = useState<string | null>(null)
+  const [downloadTrack, setDownloadTrack] = useState<OnlineTrack | null>(null)
   const [importing, setImporting] = useState(false)
   const [searched, setSearched] = useState(false)
   const [sourceFilter, setSourceFilter] = useState<'all' | OnlineTrack['source']>('all')
@@ -222,23 +224,9 @@ export function OnlineView(): JSX.Element {
     navigate('player')
   }
 
-  async function save(track: OnlineTrack): Promise<void> {
-    if (savingId) return
-    setSavingId(onlineKey(track))
-    setError('')
-    try {
-      const result = await window.catmusic.downloadOnline(track)
-      showToast(
-        result.skipped ? `已经在音乐馆里了 · ${track.title}` : `已保存到音乐馆 · ${track.title}`,
-        'success'
-      )
-    } catch (err) {
-      const message = err instanceof Error ? err.message : '下载失败'
-      setError(message)
-      showToast(message, 'error')
-    } finally {
-      setSavingId(null)
-    }
+  function save(track: OnlineTrack): void {
+    if (downloadTrack) return
+    setDownloadTrack(track)
   }
 
   function promptCreate(tracks: OnlineTrack[]): void {
@@ -346,7 +334,7 @@ export function OnlineView(): JSX.Element {
         icon: 'heart',
         onSelect: () => toggleOnlineFavorite(track)
       },
-      { label: '保存到音乐馆', icon: 'download', onSelect: () => void save(track) },
+      { label: '选择音质下载…', icon: 'download', onSelect: () => save(track) },
       { separator: true },
       { label: '加入在线歌单', heading: true }
     ]
@@ -391,10 +379,10 @@ export function OnlineView(): JSX.Element {
             track={track}
             active={currentId === onlinePlayerId(track)}
             favorite={favoriteKeys.has(onlineKey(track))}
-            saving={savingId === onlineKey(track)}
+            saving={false}
             onPlay={() => playOne(track)}
             onFavorite={() => toggleOnlineFavorite(track)}
-            onSave={() => void save(track)}
+            onSave={() => save(track)}
             onMore={(event) => trackMenu(event, track, onRemove ? () => onRemove(track) : undefined)}
             onRemove={onRemove ? () => onRemove(track) : undefined}
           />
@@ -833,6 +821,20 @@ export function OnlineView(): JSX.Element {
           )}
         </section>
       )}
+
+      <DownloadDialog
+        open={Boolean(downloadTrack)}
+        track={downloadTrack}
+        onClose={() => setDownloadTrack(null)}
+        onDone={(result, track) => {
+          showToast(
+            result.skipped
+              ? `已经在音乐馆里了 · ${track.title} · ${result.quality} · ${formatBytes(result.size)}`
+              : `已保存到音乐馆 · ${track.title} · ${result.quality} · ${formatBytes(result.size)}`,
+            'success'
+          )
+        }}
+      />
 
       <AuthDialog
         open={authOpen}

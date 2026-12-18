@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { AuthAccount, AuthQrStart, AuthSource } from '@shared/types'
 import { Icon } from '../components/Icon'
 
@@ -89,7 +90,7 @@ export function AuthDialog({ open, source: initialSource, onClose, onSuccess }: 
 
   if (!open) return null
 
-  return (
+  return createPortal(
     <div
       className="auth-backdrop"
       role="dialog"
@@ -158,6 +159,7 @@ export function AuthDialog({ open, source: initialSource, onClose, onSuccess }: 
           <span>二维码 5 分钟内有效</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

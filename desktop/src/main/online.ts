@@ -1,4 +1,5 @@
 import type {
+  OnlineDownloadOption,
   OnlinePlaylistImport,
   OnlineResolved,
   OnlineSearchResponse,
@@ -383,6 +384,7 @@ function mapKugouSong(item: any): OnlineTrack {
     quality: item?.sqhash ? 'SQ 无损' : item?.['320hash'] ? '320K' : '128K',
     vip: Number(item?.privilege ?? 0) > 0 || Number(item?.pay_type ?? 0) > 0,
     mediaMid: item?.['320hash'] ? String(item['320hash']) : null,
+    sqHash: item?.sqhash ? String(item.sqhash) : null,
     albumId: item?.album_id ? String(item.album_id) : null
   }
 }
@@ -973,4 +975,584 @@ export async function resolveOnline(track: OnlineTrack): Promise<OnlineResolved>
       ? `这首 VIP 歌曲暂时没有可用地址，换一个版本试试${lastError ? `（${lastError}）` : ''}。`
       : `暂时没有找到可用的播放地址${lastError ? `（${lastError}）` : ''}，稍等片刻再试。`
   )
+}
+
+export interface OnlineDownloadCandidate {
+  option: OnlineDownloadOption
+  url: string
+  lrc: string
+}
+
+interface AudioProbe {
+  ok: boolean
+  size: number | null
+  type: string
+}
+
+const downloadCache = new Map<string, { at: number; value: OnlineDownloadCandidate[] }>()
+const DOWNLOAD_CACHE_TTL = 5 * 60 * 1000
+
+export function onlineSourceHeaders(source: OnlineSource): Record<string, string> {
+  const cookie = source === 'qq' || source === 'netease' ? getAuthCookie(source) : ''
+  const base: Record<string, string> = { 'User-Agent': UA, Accept: '*/*' }
+  if (source === 'qq') return { ...headers(), ...(cookie ? { Cookie: cookie } : {}) }
+  if (source === 'netease') {
+    return { ...base, ...NETEASE, ...(cookie ? { Cookie: cookie } : {}) }
+  }
+  if (source === 'migu') {
+    return {
+      'User-Agent': UA,
+      Referer: 'https://music.migu.cn/',
+      Origin: 'https://music.migu.cn'
+    }
+  }
+  if (source === 'kuwo') {
+    return { ...base, Referer: 'https://www.kuwo.cn/' }
+  }
+  return {
+    ...base,
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 10)',
+    Referer: 'https://m.kugou.com/'
+  }
+}
+
+function positiveInt(value: unknown): number | null {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? Math.round(number) : null
+}
+
+function normalizeFormat(value: unknown): string {
+  const format = String(value ?? '').toLowerCase().trim()
+  return /^(mp3|flac|m4a|aac|ogg|wav|ape|alac)$/.test(format) ? format : ''
+}
+
+function isLosslessFormat(format: string): boolean {
+  return ['flac', 'wav', 'ape', 'alac'].includes(format.toLowerCase())
+}
+
+function audioNote(format: string, kbps: number | null): string {
+  const ext = format.toUpperCase()
+  if (isLosslessFormat(format) || (kbps !== null && kbps >= 700)) return `${ext} · 无损`
+  return kbps === null ? ext : `${ext} · ${kbps} kbps`
+}
+
+function audioLabel(format: string, kbps: number | null, fallback = '标准'): string {
+  if (isLosslessFormat(format) || (kbps !== null && kbps >= 700)) return '无损'
+  if (kbps === null) return fallback
+  if (kbps >= 250) return '高品'
+  if (kbps >= 150) return '较高'
+  return '标准'
+}
+
+function measuredKbps(size: number | null, durationSeconds: number): number | null {
+  if (!size || !Number.isFinite(durationSeconds) || durationSeconds <= 0) return null
+  return Math.round((size * 8) / durationSeconds / 1000)
+}
+
+function looksLikeErrorBody(type: string): boolean {
+  return /text\/|json|xml|html|mpegurl/.test(type)
+}
+
+function contentRangeTotal(value: string | null): number | null {
+  const match = /^bytes\s+\d+-\d+\/(\d+|\*)$/i.exec((value ?? '').trim())
+  if (!match || match[1] === '*') return null
+  return positiveInt(match[1])
+}
+
+async function probeAudio(
+  url: string,
+  extraHeaders: Record<string, string>
+): Promise<AudioProbe> {
+  try {
+    const res = await fetch(url, {
+      method: 'HEAD',
+      headers: extraHeaders,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(8000)
+    })
+    const type = (res.headers.get('content-type') ?? '').toLowerCase()
+    if (res.ok && !looksLikeErrorBody(type)) {
+      const size = positiveInt(res.headers.get('content-length'))
+      if (size !== null || /audio\/|octet-stream|binary/.test(type)) {
+        return { ok: true, size, type }
+      }
+    }
+  } catch {
+    // HEAD 被拒绝时再用 Range 请求取总大小
+  }
+  try {
+    const res = await fetch(url, {
+      headers: { ...extraHeaders, Range: 'bytes=0-0' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(8000)
+    })
+    const type = (res.headers.get('content-type') ?? '').toLowerCase()
+    let size: number | null = null
+    if (res.status === 206) size = contentRangeTotal(res.headers.get('content-range'))
+    else if (res.status === 200) size = positiveInt(res.headers.get('content-length'))
+    const usable =
+      (res.status === 200 || res.status === 206) && !looksLikeErrorBody(type) &&
+      (size !== null || /audio\//.test(type))
+    try {
+      await res.body?.cancel()
+    } catch {
+      // 响应体已经关闭时忽略
+    }
+    if (usable) return { ok: true, size, type }
+  } catch {
+    // 所有探测都失败时返回不可用
+  }
+  return { ok: false, size: null, type: '' }
+}
+
+function errorDetail(error: unknown): string {
+  return error instanceof Error ? error.message : '解析失败'
+}
+
+async function qqDownloadCandidates(
+  track: OnlineTrack,
+  cookie: string
+): Promise<OnlineDownloadCandidate[]> {
+  const requestHeaders = onlineSourceHeaders('qq')
+  const tiers = [
+    { level: 14, id: 'qq:14', label: '无损', hint: null as number | null },
+    { level: 8, id: 'qq:8', label: '高品', hint: 320 },
+    { level: 6, id: 'qq:6', label: '标准', hint: 128 }
+  ]
+  const seen = new Set<string>()
+  const options: OnlineDownloadCandidate[] = []
+  let lastError = ''
+  for (const tier of tiers) {
+    try {
+      const link = await getJson(
+        `https://api.vkeys.cn/music/tencent/song/link?mid=${encodeURIComponent(track.id)}&quality=${tier.level}`,
+        7000
+      )
+      const url = pickUrl(link?.data ?? link)
+      if (!url) {
+        lastError = '没有返回下载地址'
+        continue
+      }
+      const probe = await probeAudio(url, requestHeaders)
+      if (!probe.ok) {
+        lastError = '音质地址不可用'
+        continue
+      }
+      const ext = extOf(url)
+      const observed = measuredKbps(probe.size, track.duration)
+      const kbps = tier.hint ?? observed
+      const key = `${url.split('?')[0]}:${probe.size ?? ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const lossless = tier.level === 14 || isLosslessFormat(ext) || (observed !== null && observed >= 700)
+      options.push({
+        option: {
+          id: tier.id,
+          label: lossless ? '无损' : audioLabel(ext, kbps, tier.label),
+          note: tier.level === 14 ? `${ext.toUpperCase()} · 母带级无损` : audioNote(ext, kbps),
+          ext,
+          size: probe.size,
+          bitrate: lossless ? null : kbps
+        },
+        url,
+        lrc: ''
+      })
+    } catch (error) {
+      lastError = errorDetail(error)
+    }
+  }
+  if (options.length > 0) {
+    const lrc = (await vkeysLyric(track.id)) || (await officialLyric(track.id))
+    return options.map((candidate) => ({ ...candidate, lrc }))
+  }
+  try {
+    const official = await officialUrl(track, cookie)
+    if (official) {
+      const probe = await probeAudio(official.url, requestHeaders)
+      if (probe.ok) {
+        const ext = official.ext
+        const kbps = measuredKbps(probe.size, track.duration)
+        const label = audioLabel(ext, kbps, '标准')
+        const lossless = label === '无损'
+        return [
+          {
+            option: {
+              id: 'qq:official',
+              label,
+              note: audioNote(ext, kbps),
+              ext,
+              size: probe.size,
+              bitrate: lossless ? null : kbps
+            },
+            url: official.url,
+            lrc: official.lrc
+          }
+        ]
+      }
+    }
+  } catch (error) {
+    lastError = errorDetail(error)
+  }
+  throw new Error(
+    `QQ 音乐暂时没有可下载的音质${lastError ? `（${lastError}）` : ''}，换一个版本或稍后再试。`
+  )
+}
+
+async function neteaseDownloadLyric(track: OnlineTrack): Promise<string> {
+  try {
+    const cookie = getAuthCookie('netease')
+    const body = await getJson(
+      `https://music.163.com/api/song/lyric?id=${encodeURIComponent(track.id)}&lv=1&kv=1&tv=-1`,
+      8000,
+      { ...NETEASE, ...(cookie ? { Cookie: cookie } : {}) }
+    )
+    const main = typeof body?.lrc?.lyric === 'string' ? body.lrc.lyric : ''
+    const translated = typeof body?.tlyric?.lyric === 'string' ? body.tlyric.lyric : ''
+    return cleanLyric([main, translated].filter(Boolean).join('\n'))
+  } catch {
+    return ''
+  }
+}
+
+async function neteaseDownloadCandidates(track: OnlineTrack): Promise<OnlineDownloadCandidate[]> {
+  const cookie = getAuthCookie('netease')
+  const requestHeaders = onlineSourceHeaders('netease')
+  const options: OnlineDownloadCandidate[] = []
+  const seen = new Set<string>()
+  let lastError = ''
+  for (const requested of [999000, 320000, 192000, 128000]) {
+    try {
+      const body = await getJson(
+        `https://music.163.com/api/song/enhance/player/url?ids=[${encodeURIComponent(track.id)}]&br=${requested}`,
+        9000,
+        requestHeaders
+      )
+      const item = body?.data?.[0]
+      const url = typeof item?.url === 'string' ? item.url : ''
+      if (!url) {
+        lastError = '没有返回下载地址'
+        continue
+      }
+      const actual = positiveInt(item?.br) ?? requested
+      const dedupe = `${Math.round(actual / 1000)}`
+      if (seen.has(dedupe)) continue
+      const ext = normalizeFormat(item?.type) || extOf(url)
+      let size = positiveInt(item?.size)
+      if (size === null) {
+        const probe = await probeAudio(url, requestHeaders)
+        if (!probe.ok) {
+          lastError = '音质地址不可用'
+          continue
+        }
+        size = probe.size
+      }
+      seen.add(dedupe)
+      const kbps = Math.max(1, Math.round(actual / 1000))
+      const label = audioLabel(ext, kbps, actual >= 900000 ? '无损' : '标准')
+      const lossless = label === '无损'
+      options.push({
+        option: {
+          id: `netease:${actual}`,
+          label,
+          note: lossless ? `${ext.toUpperCase()} · 无损` : audioNote(ext, kbps),
+          ext,
+          size,
+          bitrate: lossless ? null : kbps
+        },
+        url,
+        lrc: ''
+      })
+    } catch (error) {
+      lastError = errorDetail(error)
+    }
+  }
+  if (options.length === 0 && !track.vip) {
+    try {
+      const url = `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(track.id)}.mp3`
+      const probe = await probeAudio(url, requestHeaders)
+      if (probe.ok) {
+        const ext = extOf(url)
+        const kbps = measuredKbps(probe.size, track.duration) ?? 128
+        const label = audioLabel(ext, kbps, '标准')
+        options.push({
+          option: {
+            id: 'netease:outer',
+            label,
+            note: audioNote(ext, kbps),
+            ext,
+            size: probe.size,
+            bitrate: kbps
+          },
+          url,
+          lrc: ''
+        })
+      }
+    } catch (error) {
+      lastError = errorDetail(error)
+    }
+  }
+  options.sort(
+    (a, b) => (b.option.bitrate ?? Number.MAX_SAFE_INTEGER) - (a.option.bitrate ?? Number.MAX_SAFE_INTEGER)
+  )
+  if (options.length === 0) {
+    throw new Error(
+      track.vip
+        ? cookie
+          ? '当前账号没有这首歌的可下载音质（可能需要会员），换一首试试。'
+          : '这首网易云 VIP 歌曲需要登录会员账号后才能下载，换一首非 VIP 的试试。'
+        : `网易云暂时没有可下载的音质${lastError ? `（${lastError}）` : ''}，换一个版本试试。`
+    )
+  }
+  const lrc = await neteaseDownloadLyric(track)
+  return options.map((candidate) => ({ ...candidate, lrc }))
+}
+
+async function miguDownloadCandidates(track: OnlineTrack): Promise<OnlineDownloadCandidate[]> {
+  const contentId = encodeURIComponent(track.id)
+  const copyrightId = encodeURIComponent(track.copyrightId ?? '')
+  const apiHeaders = { ...MIGU_HEADERS, birth: 'h5page', signature: '1' }
+  const playHeaders = onlineSourceHeaders('migu')
+  const tones = ['SQ', 'HQ', 'PQ']
+  const seen = new Set<string>()
+  const options: OnlineDownloadCandidate[] = []
+  let lastError = ''
+  for (const tone of tones) {
+    try {
+      const url =
+        `https://c.musicapp.migu.cn/strategy/listen-url/h5/v2.4?contentId=${contentId}` +
+        `&copyrightId=${copyrightId}&resourceType=2&netType=01&toneFlag=${tone}` +
+        `&scene=&lowerQualityContentId=${contentId}`
+      const raw = await getRaw(url, 10000, apiHeaders)
+      const body = decodeMigu(raw)
+      const data = body?.data ?? body
+      const playUrl = typeof data?.url === 'string' ? data.url : ''
+      if (!playUrl) {
+        lastError = String(body?.info ?? body?.msg ?? '没有返回下载地址')
+        continue
+      }
+      const absolute = playUrl.startsWith('//') ? `https:${playUrl}` : playUrl
+      const probe = await probeAudio(absolute, playHeaders)
+      if (!probe.ok) {
+        lastError = '音质地址不可用'
+        continue
+      }
+      const ext = extOf(absolute)
+      const kbps = measuredKbps(probe.size, track.duration)
+      const dedupe = `${absolute.split('?')[0]}:${probe.size ?? ''}`
+      if (seen.has(dedupe)) continue
+      seen.add(dedupe)
+      const label = audioLabel(ext, kbps, '标准')
+      const lossless = label === '无损'
+      let lrc = ''
+      const lrcUrl = typeof data?.lrcUrl === 'string' ? data.lrcUrl : ''
+      if (lrcUrl) {
+        try {
+          lrc = cleanLyric(await getText(lrcUrl, 8000))
+        } catch {
+          // 歌词失败不影响下载
+        }
+      }
+      options.push({
+        option: {
+          id: `migu:${tone}`,
+          label,
+          note: lossless ? `${ext.toUpperCase()} · 无损` : audioNote(ext, kbps),
+          ext,
+          size: probe.size,
+          bitrate: lossless ? null : kbps
+        },
+        url: absolute,
+        lrc
+      })
+    } catch (error) {
+      lastError = errorDetail(error)
+    }
+  }
+  options.sort(
+    (a, b) => (b.option.bitrate ?? Number.MAX_SAFE_INTEGER) - (a.option.bitrate ?? Number.MAX_SAFE_INTEGER)
+  )
+  if (options.length === 0) {
+    throw new Error(
+      `咪咕暂时没有可下载的音质${lastError ? `（${lastError}）` : ''}，换一个版本试试。`
+    )
+  }
+  return options
+}
+
+async function kuwoDownloadCandidates(track: OnlineTrack): Promise<OnlineDownloadCandidate[]> {
+  const index = (track.index ?? 0) + 1
+  const requestHeaders = onlineSourceHeaders('kuwo')
+  const options: OnlineDownloadCandidate[] = []
+  const seen = new Set<string>()
+  let lastError = ''
+  for (const br of [0, 3, 2]) {
+    try {
+      const body = await getJson(
+        `https://oiapi.net/api/Kuwo?msg=${encodeURIComponent(
+          `${track.title} ${track.artist}`
+        )}&n=${index}&br=${br}`,
+        12000
+      )
+      const data = body?.data ?? body
+      const rawUrl = typeof data?.url === 'string' ? data.url : pickUrl(data)
+      if (!rawUrl) {
+        lastError = '没有返回下载地址'
+        continue
+      }
+      const url = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl
+      const probe = await probeAudio(url, requestHeaders)
+      if (!probe.ok) {
+        lastError = '音质地址不可用'
+        continue
+      }
+      const format = normalizeFormat(data?.format) || extOf(url)
+      const declared = positiveInt(data?.bitrate)
+      const kbps = declared ?? measuredKbps(probe.size, track.duration)
+      const dedupe = `${format}:${kbps ?? ''}`
+      if (seen.has(dedupe)) continue
+      seen.add(dedupe)
+      const label = audioLabel(format, kbps, '标准')
+      const lossless = label === '无损'
+      options.push({
+        option: {
+          id: `kuwo:${br}`,
+          label,
+          note: lossless ? `${format.toUpperCase()} · 无损` : audioNote(format, kbps),
+          ext: format,
+          size: probe.size,
+          bitrate: lossless ? null : kbps
+        },
+        url,
+        lrc: ''
+      })
+    } catch (error) {
+      lastError = errorDetail(error)
+    }
+  }
+  options.sort(
+    (a, b) => (b.option.bitrate ?? Number.MAX_SAFE_INTEGER) - (a.option.bitrate ?? Number.MAX_SAFE_INTEGER)
+  )
+  if (options.length === 0) {
+    throw new Error(
+      `酷我没有返回可下载的音质${lastError ? `（${lastError}）` : ''}，换一个版本试试。`
+    )
+  }
+  return options
+}
+
+async function kugouDownloadCandidates(track: OnlineTrack): Promise<OnlineDownloadCandidate[]> {
+  const tiers = [
+    { id: 'kugou:sq', hash: track.sqHash || null },
+    { id: 'kugou:320', hash: track.mediaMid || null },
+    { id: 'kugou:128', hash: track.id }
+  ]
+  const requestHeaders = onlineSourceHeaders('kugou')
+  const tried = new Set<string>()
+  const seen = new Set<string>()
+  const options: OnlineDownloadCandidate[] = []
+  let lastError = ''
+  for (const tier of tiers) {
+    if (!tier.hash || tried.has(tier.hash)) continue
+    tried.add(tier.hash)
+    try {
+      const body = await getJson(
+        `https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=${encodeURIComponent(tier.hash)}`,
+        10000,
+        { Referer: 'https://m.kugou.com/', 'User-Agent': 'Mozilla/5.0 (Linux; Android 10)' }
+      )
+      const rawUrl = pickUrl(body)
+      if (!rawUrl) {
+        lastError = String(body?.error ?? '没有返回下载地址')
+        continue
+      }
+      const url = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl.replace(/^http:/, 'https:')
+      const probe = await probeAudio(url, requestHeaders)
+      if (!probe.ok) {
+        lastError = '音质地址不可用'
+        continue
+      }
+      const ext = extOf(url)
+      const kbps = measuredKbps(probe.size, track.duration)
+      const label = audioLabel(ext, kbps, '标准')
+      const dedupe = `${label}|${ext}|${kbps ?? ''}|${probe.size ?? ''}`
+      if (seen.has(dedupe)) continue
+      seen.add(dedupe)
+      const lossless = label === '无损'
+      options.push({
+        option: {
+          id: tier.id,
+          label,
+          note: lossless ? `${ext.toUpperCase()} · 无损` : audioNote(ext, kbps),
+          ext,
+          size: probe.size,
+          bitrate: lossless ? null : kbps
+        },
+        url,
+        lrc: ''
+      })
+    } catch (error) {
+      lastError = errorDetail(error)
+    }
+  }
+  options.sort(
+    (a, b) => (b.option.bitrate ?? Number.MAX_SAFE_INTEGER) - (a.option.bitrate ?? Number.MAX_SAFE_INTEGER)
+  )
+  if (options.length === 0) {
+    throw new Error(
+      '酷狗这个版本需要付费或没有版权，暂时没有可下载的音质，换一个免费版本试试。'
+    )
+  }
+  return options
+}
+
+function downloadCacheKey(track: OnlineTrack): string {
+  const auth =
+    track.source === 'qq' || track.source === 'netease'
+      ? getAuthCookie(track.source)
+        ? 'auth'
+        : 'anon'
+      : 'local'
+  return `${track.source}:${track.id}:${track.mediaMid ?? ''}:${track.sqHash ?? ''}:${auth}`
+}
+
+async function downloadCandidates(track: OnlineTrack): Promise<OnlineDownloadCandidate[]> {
+  const key = downloadCacheKey(track)
+  const cached = downloadCache.get(key)
+  if (cached && Date.now() - cached.at < DOWNLOAD_CACHE_TTL) return cached.value
+  let value: OnlineDownloadCandidate[]
+  if (track.source === 'qq') {
+    value = await qqDownloadCandidates(track, getAuthCookie('qq'))
+  } else if (track.source === 'netease') {
+    value = await neteaseDownloadCandidates(track)
+  } else if (track.source === 'migu') {
+    value = await miguDownloadCandidates(track)
+  } else if (track.source === 'kuwo') {
+    value = await kuwoDownloadCandidates(track)
+  } else {
+    value = await kugouDownloadCandidates(track)
+  }
+  downloadCache.set(key, { at: Date.now(), value })
+  if (downloadCache.size > 80) {
+    const oldest = downloadCache.keys().next().value
+    if (typeof oldest === 'string') downloadCache.delete(oldest)
+  }
+  return value
+}
+
+export async function onlineDownloadOptions(track: OnlineTrack): Promise<OnlineDownloadOption[]> {
+  if (!track?.id) throw new Error('缺少歌曲信息，换一首试试。')
+  const candidates = await downloadCandidates(track)
+  return candidates.map((candidate) => candidate.option)
+}
+
+export async function resolveOnlineDownload(
+  track: OnlineTrack,
+  optionId?: string
+): Promise<OnlineDownloadCandidate> {
+  const candidates = await downloadCandidates(track)
+  const hit = optionId
+    ? candidates.find((candidate) => candidate.option.id === optionId)
+    : candidates[0]
+  if (!hit) throw new Error('所选音质已失效，请重新打开下载窗口。')
+  return hit
 }

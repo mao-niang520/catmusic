@@ -12,6 +12,7 @@ import type {
   AuthSource,
   AuthState,
   OnlinePlaylistImport,
+  OnlineDownloadOption,
   OnlineResolved,
   OnlineSearchResponse,
   OnlineSource,
@@ -43,8 +44,10 @@ const api = {
     ipcRenderer.invoke('auth:playlists', source),
   onlineResolve: (track: OnlineTrack): Promise<OnlineResolved> =>
     ipcRenderer.invoke('online:resolve', track),
-  downloadOnline: (track: OnlineTrack): Promise<OnlineDownloadResult> =>
-    ipcRenderer.invoke('online:download', track),
+  downloadOptions: (track: OnlineTrack): Promise<OnlineDownloadOption[]> =>
+    ipcRenderer.invoke('online:download-options', track),
+  downloadOnline: (track: OnlineTrack, qualityId?: string): Promise<OnlineDownloadResult> =>
+    ipcRenderer.invoke('online:download', track, qualityId),
   saveOnlineLyrics: (id: string, lrc: string): Promise<boolean> =>
     ipcRenderer.invoke('online:save-lyrics', id, lrc),
   desktopLyricsVisible: (): Promise<boolean> => ipcRenderer.invoke('lyrics:visible'),

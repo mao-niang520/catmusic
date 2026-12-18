@@ -13,10 +13,19 @@ import {
 import path from 'node:path'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { Store } from './store'
 import { MediaServer } from './mediaServer'
 import { scanLibrary } from './scanner'
-import { searchOnline, resolveOnline, importOnlinePlaylist } from './online'
+import {
+  searchOnline,
+  resolveOnline,
+  importOnlinePlaylist,
+  onlineDownloadOptions,
+  resolveOnlineDownload,
+  onlineSourceHeaders
+} from './online'
 import {
   accountPlaylists,
   clearAccount,
@@ -44,6 +53,7 @@ import type {
   OnlineSearchResponse,
   OnlineSource,
   OnlineTrack,
+  OnlineDownloadOption,
   OnlineDownloadResult,
   SavedStatePatch,
   TrackStats
@@ -451,80 +461,159 @@ function registerIpc(): void {
   })
 
   ipcMain.handle(
+    'online:download-options',
+    async (_e, track: OnlineTrack): Promise<OnlineDownloadOption[]> => {
+      return await onlineDownloadOptions(track)
+    }
+  )
+
+  ipcMain.handle(
     'online:download',
-    async (_e, track: OnlineTrack): Promise<OnlineDownloadResult> => {
-      const resolved = await resolveOnline(track)
+    async (_e, track: OnlineTrack, optionId?: string): Promise<OnlineDownloadResult> => {
+      const candidate = await resolveOnlineDownload(track, optionId)
+      const option = candidate.option
       const dir = argValue('download-dir') ?? path.join(app.getPath('music'), 'CatMusic')
       await fsp.mkdir(dir, { recursive: true })
+      const sourceName: Record<OnlineSource, string> = {
+        qq: 'QQ音乐',
+        netease: '网易云',
+        migu: '咪咕',
+        kuwo: '酷我',
+        kugou: '酷狗'
+      }
       const base = `${track.artist} - ${track.title}`
         .replace(/[\\/:*?"<>|]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 120)
-      const target = path.join(dir, `${base || track.id}.${resolved.ext}`)
-      const exists = await fsp
-        .access(target)
-        .then(() => true)
-        .catch(() => false)
-      if (exists) {
-        return { path: target, dir, title: track.title, skipped: true }
-      }
-      const res = await fetch(resolved.url, {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-          Referer: 'https://y.qq.com/'
-        },
-        signal: AbortSignal.timeout(120000)
-      })
-      if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`)
-      const buffer = Buffer.from(await res.arrayBuffer())
-      const temp = `${target}.part`
-      await fsp.writeFile(temp, buffer)
-      await fsp.rename(temp, target)
-      if (resolved.lrc.trim()) {
-        await fsp.writeFile(target.replace(/\.[^.]+$/, '.lrc'), resolved.lrc, 'utf8')
-      }
-      await fsp.writeFile(
-        target.replace(/\.[^.]+$/, '.catmusic.json'),
-        JSON.stringify(
-          {
-            title: track.title,
-            artist: track.artist,
-            album: track.album || '未知专辑',
-            albumArtist: track.artist,
-            source: track.source,
-            sourceId: track.id
-          },
-          null,
-          2
-        ),
-        'utf8'
-      )
-      if (track.cover) {
+      const baseName = base || track.id
+      const target = path.join(dir, `${baseName}.${option.ext}`)
+      const metaFile = target.replace(/\.[^.]+$/, '.catmusic.json')
+      let output = target
+      let skipped = false
+      const existingSize = await fsp
+        .stat(output)
+        .then((stat) => (stat.isFile() ? stat.size : null))
+        .catch(() => null)
+      if (existingSize !== null) {
+        let existingMeta: any = null
         try {
-          const image = await fetch(track.cover, {
-            headers: { Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' },
-            signal: AbortSignal.timeout(15000)
-          })
-          if (image.ok) {
-            const bytes = Buffer.from(await image.arrayBuffer())
-            if (bytes.length > 1024) {
-              await fsp.writeFile(target.replace(/\.[^.]+$/, '.jpg'), bytes)
-            }
-          }
+          existingMeta = JSON.parse(await fsp.readFile(metaFile, 'utf8'))
         } catch {
-          // 封面失败不影响下载
+          // 旧版下载没有音质信息，按不同文件处理
+        }
+        if (
+          existingMeta?.source === track.source &&
+          String(existingMeta?.sourceId ?? '') === track.id &&
+          existingMeta?.qualityId === option.id
+        ) {
+          skipped = true
+          return {
+            path: output,
+            dir,
+            title: track.title,
+            skipped,
+            quality: option.label,
+            qualityId: option.id,
+            ext: option.ext,
+            size: existingSize
+          }
+        }
+        const taggedBase = `${base} (${sourceName[track.source]} ${option.label})`
+          .replace(/[\\/:*?"<>|]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 140)
+        output = path.join(dir, `${taggedBase || `${track.id} (${option.id})`}.${option.ext}`)
+        let suffix = 2
+        while (
+          await fsp
+            .stat(output)
+            .then(() => true)
+            .catch(() => false)
+        ) {
+          output = path.join(dir, `${taggedBase} ${suffix}.${option.ext}`)
+          suffix += 1
         }
       }
-      const dirs = store.getData().library.dirs
-      if (!dirs.includes(dir)) store.setDirs([...dirs, dir])
+
+      const temp = `${output}.part`
       try {
-        await runScan()
-      } catch {
-        // 下载已完成；若此刻已有扫描在跑，下一次扫描会自动收录。
+        const res = await fetch(candidate.url, {
+          headers: onlineSourceHeaders(track.source),
+          signal: AbortSignal.timeout(10 * 60 * 1000)
+        })
+        if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`)
+        const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+        if (/text\/|json|xml|html|mpegurl/.test(contentType)) {
+          throw new Error('音源返回的不是音频文件，换一个音质或版本试试。')
+        }
+        if (!res.body) throw new Error('音源没有返回音频内容，换一个版本试试。')
+        await pipeline(Readable.fromWeb(res.body as any), fs.createWriteStream(temp))
+        const stat = await fsp.stat(temp)
+        if (stat.size < 1024) throw new Error('下载到的音频内容为空，换一个音质或版本试试。')
+        await fsp.rename(temp, output)
+        if (candidate.lrc.trim()) {
+          await fsp.writeFile(output.replace(/\.[^.]+$/, '.lrc'), candidate.lrc, 'utf8')
+        }
+        await fsp.writeFile(
+          output.replace(/\.[^.]+$/, '.catmusic.json'),
+          JSON.stringify(
+            {
+              title: track.title,
+              artist: track.artist,
+              album: track.album || '未知专辑',
+              albumArtist: track.artist,
+              source: track.source,
+              sourceId: track.id,
+              quality: option.label,
+              qualityId: option.id,
+              ext: option.ext,
+              bytes: stat.size,
+              bitrate: option.bitrate
+            },
+            null,
+            2
+          ),
+          'utf8'
+        )
+        if (track.cover) {
+          try {
+            const image = await fetch(track.cover, {
+              headers: onlineSourceHeaders(track.source),
+              signal: AbortSignal.timeout(15000)
+            })
+            if (image.ok) {
+              const bytes = Buffer.from(await image.arrayBuffer())
+              if (bytes.length > 1024) {
+                await fsp.writeFile(output.replace(/\.[^.]+$/, '.jpg'), bytes)
+              }
+            }
+          } catch {
+            // 封面失败不影响下载
+          }
+        }
+        const dirs = store.getData().library.dirs
+        if (!dirs.includes(dir)) store.setDirs([...dirs, dir])
+        try {
+          await runScan()
+        } catch {
+          // 下载已完成；若此刻已有扫描在跑，下一次扫描会自动收录。
+        }
+        return {
+          path: output,
+          dir,
+          title: track.title,
+          skipped: false,
+          quality: option.label,
+          qualityId: option.id,
+          ext: option.ext,
+          size: stat.size
+        }
+      } catch (error) {
+        await fsp.rm(temp, { force: true }).catch(() => undefined)
+        throw error
       }
-      return { path: target, dir, title: track.title, skipped: false }
     }
   )
 

@@ -1,6 +1,6 @@
 {
   "name": "catmusic-desktop",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "CatMusic Desktop — a desktop music player with a living, audio-reactive interface.",
   "main": "./out/main/index.js",
   "author": "CatMusic",

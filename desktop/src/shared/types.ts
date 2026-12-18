@@ -92,6 +92,7 @@ export interface OnlineTrack {
   quality: string
   vip: boolean
   mediaMid?: string | null
+  sqHash?: string | null
   copyrightId?: string | null
   albumId?: string | null
   index?: number
@@ -171,6 +172,19 @@ export interface OnlineDownloadResult {
   dir: string
   title: string
   skipped: boolean
+  quality: string
+  qualityId: string
+  ext: string
+  size: number
+}
+
+export interface OnlineDownloadOption {
+  id: string
+  label: string
+  note: string
+  ext: string
+  size: number | null
+  bitrate: number | null
 }
 
 export interface OnlineSearchResponse {

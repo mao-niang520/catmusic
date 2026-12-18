@@ -84,7 +84,7 @@ export function OnlineRow({
       <button
         type="button"
         className={`online-save ${saving ? 'busy' : ''}`}
-        title="保存到音乐馆"
+        title="选择音质下载"
         disabled={saving}
         onClick={(event) => {
           event.stopPropagation()
