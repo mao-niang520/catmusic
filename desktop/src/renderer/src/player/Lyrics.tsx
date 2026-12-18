@@ -5,6 +5,7 @@ import { activeLyricIndex, lyricProgress, parseLrc } from '../lib/lrc'
 import type { Rgb } from '../lib/palette'
 import { audioTime } from '../state/player'
 import { useLibrary } from '../state/library'
+import { useWindowState } from '../state/windowState'
 
 const EMPTY = '这首歌还没有歌词'
 
@@ -27,6 +28,7 @@ export function Lyrics({
   const [source, setSource] = useState<string | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'empty'>('loading')
   const [active, setActive] = useState(-1)
+  const minimized = useWindowState((s) => s.minimized)
 
   const viewportRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
@@ -73,7 +75,7 @@ export function Lyrics({
   }, [trackId, hasLyrics])
 
   useEffect(() => {
-    if (status !== 'ready' || lines.length === 0) return
+    if (minimized || status !== 'ready' || lines.length === 0) return
     let raf = 0
     let lastIndex = -2
     const tick = (): void => {
@@ -106,7 +108,7 @@ export function Lyrics({
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, lines])
+  }, [status, lines, minimized])
 
   useEffect(() => {
     const onResize = (): void => scrollTo(activeRef.current, false)

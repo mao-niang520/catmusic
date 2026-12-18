@@ -151,7 +151,11 @@ export function ParticleSphere({ still }: { still: boolean }): JSX.Element {
 
     if (still) {
       draw(0)
-      return () => observer.disconnect()
+      return () => {
+        observer.disconnect()
+        canvas.width = 1
+        canvas.height = 1
+      }
     }
 
     window.addEventListener('pointermove', onMove, { passive: true })
@@ -165,6 +169,8 @@ export function ParticleSphere({ still }: { still: boolean }): JSX.Element {
       cancelAnimationFrame(raf)
       observer.disconnect()
       window.removeEventListener('pointermove', onMove)
+      canvas.width = 1
+      canvas.height = 1
     }
   }, [still])
 

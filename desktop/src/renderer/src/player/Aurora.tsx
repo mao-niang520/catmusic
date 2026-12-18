@@ -195,6 +195,13 @@ export function Aurora({
         gl.deleteShader(vs)
         gl.deleteShader(fs)
         gl.deleteBuffer(buffer)
+        gl.bindBuffer(gl.ARRAY_BUFFER, null)
+        gl.useProgram(null)
+        // Ask ANGLE to release the context's GPU surfaces now instead of
+        // waiting for the (possibly deferred) renderer garbage collection.
+        gl.getExtension('WEBGL_lose_context')?.loseContext()
+        canvas.width = 1
+        canvas.height = 1
       }
     }
 
@@ -225,6 +232,11 @@ export function Aurora({
       gl.deleteShader(vs)
       gl.deleteShader(fs)
       gl.deleteBuffer(buffer)
+      gl.bindBuffer(gl.ARRAY_BUFFER, null)
+      gl.useProgram(null)
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+      canvas.width = 1
+      canvas.height = 1
     }
   }, [enabled, still])
 

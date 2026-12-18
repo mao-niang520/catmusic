@@ -13,6 +13,8 @@ function formatTime(seconds: number): string {
 
 export function DesktopLyrics(): JSX.Element {
   const [payload, setPayload] = useState<LyricsSyncPayload | null>(null)
+  const [receivedAt, setReceivedAt] = useState(0)
+  const [now, setNow] = useState(0)
   const [locked, setLocked] = useState(false)
   const [raw, setRaw] = useState('')
   const [ready, setReady] = useState(false)
@@ -22,10 +24,16 @@ export function DesktopLyrics(): JSX.Element {
     void window.catmusic.desktopLyricsState().then((state) => {
       if (!alive) return
       setPayload(state.payload)
+      setReceivedAt(performance.now())
+      setNow(performance.now())
       setLocked(state.locked)
       setReady(true)
     })
-    const offState = window.catmusic.onLyricsSync((next) => setPayload(next))
+    const offState = window.catmusic.onLyricsSync((next) => {
+      setPayload(next)
+      setReceivedAt(performance.now())
+      setNow(performance.now())
+    })
     const offLock = window.catmusic.onLyricsLock((value) => setLocked(value))
     return () => {
       alive = false
@@ -33,6 +41,12 @@ export function DesktopLyrics(): JSX.Element {
       offLock()
     }
   }, [])
+
+  useEffect(() => {
+    if (!payload?.playing) return
+    const timer = window.setInterval(() => setNow(performance.now()), 200)
+    return () => window.clearInterval(timer)
+  }, [payload?.playing])
 
   useEffect(() => {
     let alive = true
@@ -51,7 +65,9 @@ export function DesktopLyrics(): JSX.Element {
 
   const lines = useMemo(() => parseLrc(raw), [raw])
   const offset = (payload?.offsetMs ?? 0) / 1000
-  const index = payload ? activeLyricIndex(lines, Math.max(0, payload.position + offset)) : -1
+  const elapsed = payload?.playing ? Math.max(0, (now - receivedAt) / 1000) : 0
+  const position = payload ? Math.min(payload.duration, payload.position + elapsed) : 0
+  const index = payload ? activeLyricIndex(lines, Math.max(0, position + offset)) : -1
   const current = index >= 0 ? lines[index] : undefined
   const next = index >= 0 && index + 1 < lines.length ? lines[index + 1] : undefined
   const accent = payload?.accent ?? '#d9ff57'
@@ -62,7 +78,7 @@ export function DesktopLyrics(): JSX.Element {
     current?.text ??
     (payload ? (payload.playing ? (lines.length > 0 ? payload.title : '纯音乐 · 暂无歌词') : '已暂停') : 'Cat Music')
   const status = !payload ? '等待播放' : payload.playing ? '正在播放' : '已暂停'
-  const progress = payload && payload.duration > 0 ? Math.min(1, payload.position / payload.duration) : 0
+  const progress = payload && payload.duration > 0 ? Math.min(1, position / payload.duration) : 0
   const style = payload?.style ?? 'glass'
 
   if (!ready) return <div className="dl dl-splash" />
@@ -100,7 +116,7 @@ export function DesktopLyrics(): JSX.Element {
           <div className="dl-progress">
             <span style={{ width: `${Math.round(progress * 1000) / 10}%`, background: color }} />
           </div>
-          <span className="dl-time">{formatTime(payload?.position ?? 0)}</span>
+          <span className="dl-time">{formatTime(position)}</span>
         </div>
 
         <div className="dl-lyric">

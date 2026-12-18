@@ -167,6 +167,23 @@ body {
   }
 }
 
+/* Minimized: the window is hidden, so pause every CSS animation and drop
+   expensive backdrop/blur layers. JS canvases unmount in NowPlaying and the
+   lyrics ticker stops until the window is restored. */
+.app.is-minimized *,
+.app.is-minimized *::before,
+.app.is-minimized *::after {
+  animation-play-state: paused !important;
+}
+.app.is-minimized {
+  display: none !important;
+}
+.app.is-minimized .app-bg,
+.app.is-minimized .np-cover-glow,
+.app.is-minimized .np-scrim {
+  display: none;
+}
+
 /* ── Dialogs ──────────────────────────────────────────── */
 .modal-backdrop,
 .auth-backdrop {

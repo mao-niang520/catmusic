@@ -1,5 +1,6 @@
 import { useLibrary } from '../state/library'
 import { LogoMark, Icon } from '../components/Icon'
+import { navigate } from '../lib/router'
 
 export function Onboarding(): JSX.Element {
   const addFolder = useLibrary((s) => s.addFolder)
@@ -39,6 +40,13 @@ export function Onboarding(): JSX.Element {
           <button className="btn primary large" onClick={() => void addFolder()}>
             <Icon name="folder" size={18} />
             选择音乐文件夹
+          </button>
+        )}
+
+        {!scanning && (
+          <button className="btn ghost large onboarding-online" onClick={() => navigate('online')}>
+            <Icon name="globe" size={17} />
+            先去在线音乐找歌
           </button>
         )}
 

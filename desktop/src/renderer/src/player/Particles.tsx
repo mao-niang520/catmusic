@@ -112,6 +112,8 @@ export function Particles({
       return () => {
         observer.disconnect()
         window.removeEventListener('pointermove', onMove)
+        canvas.width = 1
+        canvas.height = 1
       }
     }
 
@@ -125,6 +127,8 @@ export function Particles({
       cancelAnimationFrame(raf)
       observer.disconnect()
       window.removeEventListener('pointermove', onMove)
+      canvas.width = 1
+      canvas.height = 1
     }
   }, [colors, enabled, still])
 

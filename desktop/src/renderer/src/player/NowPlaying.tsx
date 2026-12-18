@@ -9,6 +9,7 @@ import { navigate } from '../lib/router'
 import { usePalette } from '../lib/usePalette'
 import { useLibrary } from '../state/library'
 import { usePlayer } from '../state/player'
+import { useWindowState } from '../state/windowState'
 import { onlineKey } from '../lib/online'
 import { Aurora } from './Aurora'
 import { Lyrics } from './Lyrics'
@@ -43,6 +44,7 @@ export function NowPlaying(): JSX.Element {
   const onlineFavorites = useLibrary((s) => s.onlineFavorites)
   const settings = useLibrary((s) => s.settings)
   const updateSettings = useLibrary((s) => s.updateSettings)
+  const minimized = useWindowState((s) => s.minimized)
 
   const track = useMemo(
     () => (currentId ? tracks.find((t) => t.id === currentId) ?? online[currentId] ?? null : null),
@@ -104,12 +106,16 @@ export function NowPlaying(): JSX.Element {
 
   return (
     <div className={`nowplaying ${settings.waveform ? 'sphere-stage' : ''}`} style={style}>
-      <Aurora colors={colors} enabled={settings.effects} still={settings.reduceMotion} />
-      <Particles
-        colors={colors}
-        enabled={settings.particles && !settings.reduceMotion}
-        still={settings.reduceMotion}
-      />
+      {!minimized && (
+        <>
+          <Aurora colors={colors} enabled={settings.effects} still={settings.reduceMotion} />
+          <Particles
+            colors={colors}
+            enabled={settings.particles && !settings.reduceMotion}
+            still={settings.reduceMotion}
+          />
+        </>
+      )}
       <div className="np-scrim" />
 
       <header className="np-top">
@@ -194,7 +200,7 @@ export function NowPlaying(): JSX.Element {
         <section className={`np-left ${settings.waveform ? 'sphere-mode' : ''}`}>
           {settings.waveform ? (
             <div className="np-sphere">
-              <ParticleSphere still={settings.reduceMotion} />
+              {!minimized && <ParticleSphere still={settings.reduceMotion} />}
             </div>
           ) : (
             <div className="np-cover-block">

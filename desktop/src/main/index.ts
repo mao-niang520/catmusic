@@ -77,7 +77,7 @@ app.setName('CatMusic')
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 app.commandLine.appendSwitch('enable-gpu-rasterization')
 app.commandLine.appendSwitch('enable-zero-copy')
-app.commandLine.appendSwitch('disable-renderer-backgrounding')
+app.commandLine.appendSwitch('js-flags', '--expose-gc')
 
 let store: Store
 let media: MediaServer
@@ -220,7 +220,7 @@ async function createLyricsWindow(): Promise<BrowserWindow> {
       sandbox: false,
       spellcheck: false,
       webSecurity: true,
-      backgroundThrottling: false
+      backgroundThrottling: true
     }
   })
   lyricsWin.setAlwaysOnTop(true, 'screen-saver')
@@ -743,6 +743,11 @@ async function createWindow(): Promise<void> {
     }, captureDelay)
   })
 
+  win.webContents.once('did-finish-load', () => {
+    send('window:minimized', win?.isMinimized() ?? false)
+  })
+  win.on('minimize', () => send('window:minimized', true))
+  win.on('restore', () => send('window:minimized', false))
   win.on('maximize', () => send('window:maximized', true))
   win.on('unmaximize', () => send('window:maximized', false))
   win.on('closed', () => {

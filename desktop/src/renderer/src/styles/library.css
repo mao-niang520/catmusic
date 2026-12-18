@@ -1281,6 +1281,9 @@
   box-shadow: 0 0 12px rgba(217, 255, 87, 0.5);
   transition: width 0.3s ease;
 }
+.onboarding-online {
+  margin-top: 10px;
+}
 .onboarding-features {
   display: grid;
   grid-template-columns: 1fr 1fr;

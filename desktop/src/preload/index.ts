@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type {
   Bootstrap,
   LibraryData,
@@ -80,6 +80,12 @@ const api = {
   version: (): Promise<string> => ipcRenderer.invoke('app:version'),
   captureSave: (dataUrl: string, file: string): Promise<boolean> =>
     ipcRenderer.invoke('capture:save', dataUrl, file),
+  releaseMemory: (): void => {
+    webFrame.clearCache()
+    // --expose-gc is enabled by the main process. Run it after the canvases
+    // have unmounted so detached buffers and image-backed nodes can go too.
+    void webFrame.executeJavaScript('globalThis.gc?.()')
+  },
   window: {
     minimize: (): void => ipcRenderer.send('window:minimize'),
     toggleMaximize: (): void => ipcRenderer.send('window:toggle-maximize'),
@@ -87,6 +93,11 @@ const api = {
     setFullscreen: (value: boolean): void => ipcRenderer.send('window:set-fullscreen', value),
     toggleFullscreen: (): void => ipcRenderer.send('window:toggle-fullscreen'),
     isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
+    onMinimized: (cb: (value: boolean) => void): (() => void) => {
+      const listener = (_e: unknown, value: boolean): void => cb(value)
+      ipcRenderer.on('window:minimized', listener)
+      return () => ipcRenderer.removeListener('window:minimized', listener)
+    },
     onMaximized: (cb: (value: boolean) => void): (() => void) => {
       const listener = (_e: unknown, value: boolean): void => cb(value)
       ipcRenderer.on('window:maximized', listener)

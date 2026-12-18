@@ -6,6 +6,7 @@ import { Overlays } from './components/Overlays'
 import { Icon } from './components/Icon'
 import { useLibrary } from './state/library'
 import { usePlayer } from './state/player'
+import { useWindowState } from './state/windowState'
 import { navigate, parseHash, type Route } from './lib/router'
 import { NowPlaying } from './player/NowPlaying'
 import { LyricsSync } from './player/LyricsSync'
@@ -30,6 +31,7 @@ export function App(): JSX.Element {
   const accent = useLibrary((s) => s.settings.accent)
   const background = useLibrary((s) => s.settings.homeBackground)
   const backgroundImage = useLibrary((s) => s.backgroundImage)
+  const minimized = useWindowState((s) => s.minimized)
   const [route, setRoute] = useState<Route>(() => parseHash())
   const [search, setSearch] = useState('')
   const contentRef = useRef<HTMLElement>(null)
@@ -54,6 +56,20 @@ export function App(): JSX.Element {
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
+
+  useEffect(() => {
+    return window.catmusic.window.onMinimized((value) => {
+      useWindowState.getState().setMinimized(value)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!minimized) return
+    // Give React one frame to unmount the WebGL/canvas layers before asking
+    // Chromium to drop cached image tiles and transient renderer memory.
+    const timer = window.setTimeout(() => window.catmusic.releaseMemory(), 700)
+    return () => window.clearTimeout(timer)
+  }, [minimized])
 
   useEffect(() => {
     if (!ready) return
@@ -111,11 +127,8 @@ export function App(): JSX.Element {
   }, [currentTitle])
 
   const player = route.view === 'player'
-  const stageKey = player
-    ? 'player'
-    : tracks.length === 0 && route.view !== 'settings'
-      ? `onboarding:${route.view}`
-      : `${route.view}:${route.id ?? ''}`
+  const showOnboarding = route.view === 'home' && tracks.length === 0
+  const stageKey = player ? 'player' : showOnboarding ? 'onboarding' : `${route.view}:${route.id ?? ''}`
 
   useEffect(() => {
     if (contentRef.current) contentRef.current.scrollTop = 0
@@ -135,7 +148,7 @@ export function App(): JSX.Element {
   }
 
   return (
-    <div className={`app${player ? ' is-player' : ''}`}>
+    <div className={`app${player ? ' is-player' : ''}${minimized ? ' is-minimized' : ''}`}>
       <div
         className="app-bg"
         data-bg={background}
@@ -152,7 +165,7 @@ export function App(): JSX.Element {
           <div className={`view-stage${player ? ' is-player' : ''}`} key={stageKey}>
             {player ? (
               <NowPlaying />
-            ) : tracks.length === 0 && route.view !== 'settings' ? (
+            ) : showOnboarding ? (
               <Onboarding />
             ) : (
               <ViewSwitch route={route} search={search} />
